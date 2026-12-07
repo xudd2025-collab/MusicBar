@@ -1,7 +1,8 @@
 name: Build and publish
 on:
   push:
-    tags: ['v*']
+    # v1.0.29 is the maintainer-approved, manually published unsigned release.
+    tags: ['v*', '!v1.0.29']
   workflow_dispatch:
     inputs:
       tag:
