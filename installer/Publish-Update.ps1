@@ -8,8 +8,10 @@ $version = $manifest.version
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $manifest.installer.name -ne "MusicBar-Setup-$version.exe") { throw 'Invalid manifest version or filename.' }
 $file = Join-Path $DistDirectory $manifest.installer.name
 if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $manifest.installer.sha256) { throw 'Installer hash mismatch.' }
+. (Join-Path $PSScriptRoot 'Signing.ps1')
+Assert-MusicBarSignature $file $env:SIGNING_PUBLISHER
 $release = & $GhPath api "repos/$Repository/releases/tags/v$version" | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or $release.draft -or -not ($release.assets | Where-Object name -eq $manifest.installer.name)) { throw 'Publish the stable release and installer first.' }
+if ($LASTEXITCODE -ne 0 -or $release.draft -or $release.prerelease -or -not ($release.assets | Where-Object name -eq $manifest.installer.name)) { throw 'Publish the stable release and installer first.' }
 $asset = $release.assets | Where-Object name -eq $manifest.installer.name | Select-Object -First 1
 if ($asset.digest -and $asset.digest -ine ('sha256:' + $manifest.installer.sha256)) { throw 'Local installer differs from published release.' }
 $main = & $GhPath api "repos/$Repository/git/ref/heads/main" | ConvertFrom-Json

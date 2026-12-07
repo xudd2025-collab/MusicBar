@@ -89,7 +89,7 @@ namespace MusicBar
                 Color color;
                 bool valid = TryParseHex(hexBox.Text, out color);
                 validation.Text = valid ? "支持 #RRGGBB 或 #RGB" : "请输入有效颜色，例如 #7CCEFF";
-                validation.ForeColor = valid ? Theme.Muted : Color.FromArgb(255, 164, 152);
+                validation.ForeColor = valid ? Theme.Muted : Theme.Warning;
                 if (valid) SelectColor(color, false);
             };
             hexBox.Leave += delegate { Color color; if (TryParseHex(hexBox.Text, out color)) SelectColor(color, true); };
@@ -115,7 +115,7 @@ namespace MusicBar
                 if (!TryParseHex(hexBox.Text, out color))
                 {
                     validation.Text = "请输入有效颜色，例如 #7CCEFF";
-                    validation.ForeColor = Color.FromArgb(255, 164, 152);
+                    validation.ForeColor = Theme.Warning;
                     hexBox.Focus(); hexBox.SelectAll(); return;
                 }
                 selectedColor = color;
@@ -126,13 +126,13 @@ namespace MusicBar
             AcceptButton = use;
             CancelButton = cancel;
             SelectColor(selectedColor, true);
-            Theme.ApplyDarkControls(this);
+            Theme.BindWindow(this);
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.ApplyDarkWindow(Handle);
+            Theme.ApplyWindowFrame(Handle);
         }
 
         private Label AddLabel(string text, int x, int y, int width, int height, float size, Color color, FontStyle style)
@@ -252,7 +252,7 @@ namespace MusicBar
                 {
                     bool darkText = Sample.R * .2126 + Sample.G * .7152 + Sample.B * .0722 > 155;
                     float cx = sample.X + sample.Width / 2, cy = sample.Y + sample.Height / 2;
-                    using (var pen = new Pen(darkText ? Theme.Background : Theme.Text, 1.8f * scale))
+                    using (var pen = new Pen(darkText ? Color.Black : Color.White, 1.8f * scale))
                     {
                         pen.StartCap = pen.EndCap = LineCap.Round;
                         e.Graphics.DrawLines(pen, new PointF[] { new PointF(cx - 4 * scale, cy), new PointF(cx - scale, cy + 3 * scale), new PointF(cx + 5 * scale, cy - 3 * scale) });
@@ -281,7 +281,7 @@ namespace MusicBar
                 float scale = e.Graphics.DpiX / 96f;
                 using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Width - 1, Height - 1), 10 * scale))
                 {
-                    using (var brush = new SolidBrush(Theme.Surface)) e.Graphics.FillPath(brush, path);
+                    using (var brush = new SolidBrush(Theme.PreviewSurface)) e.Graphics.FillPath(brush, path);
                     using (var pen = new Pen(Theme.Border)) e.Graphics.DrawPath(pen, path);
                 }
                 using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, Width / 2, (int)(15 * scale), Width / 2, Height - (int)(15 * scale));
@@ -294,7 +294,7 @@ namespace MusicBar
                 using (var labelFont = Theme.Font(8, FontStyle.Regular))
                 using (var lyricFont = Theme.Font(12.5f, FontStyle.Regular))
                 {
-                    TextRenderer.DrawText(graphics, title, labelFont, new Rectangle(area.Left + padding, (int)(10 * scale), area.Width - padding * 2, (int)(18 * scale)), Theme.Muted,
+                    TextRenderer.DrawText(graphics, title, labelFont, new Rectangle(area.Left + padding, (int)(10 * scale), area.Width - padding * 2, (int)(18 * scale)), Color.Gainsboro,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                     TextRenderer.DrawText(graphics, "风经过，留下温柔的回声", lyricFont, new Rectangle(area.Left + padding, (int)(32 * scale), area.Width - padding * 2, (int)(28 * scale)), color,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);

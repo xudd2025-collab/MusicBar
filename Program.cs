@@ -12,7 +12,6 @@ namespace MusicBar
         {
             try
             {
-                Theme.EnableNativeDarkMode();
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
                 bool isNew;
                 bool automatic = Array.IndexOf(arguments, "--autostart") >= 0;
@@ -36,7 +35,9 @@ namespace MusicBar
                         var store = new SettingsStore(AppDomain.CurrentDomain.BaseDirectory);
                         DiagnosticsLog.Initialize(store.DataDirectory);
                         DiagnosticsLog.Write("启动", "MusicBar " + Application.ProductVersion + " 启动；诊断日志按日期保存在 data\\logs。");
-                        using (var controller = new LyricController(store.Load(), store))
+                        var settings = store.Load();
+                        Theme.SetDaylight(settings.UseDaylightAt(DateTime.Now));
+                        using (var controller = new LyricController(settings, store))
                         using (var overlay = new LyricOverlay())
                         using (var form = new MainForm(controller, overlay, automatic))
                         {

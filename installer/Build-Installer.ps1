@@ -1,6 +1,12 @@
-param([string]$CompilerPath, [switch]$SkipBuild)
+param([string]$CompilerPath, [switch]$SkipBuild, [switch]$Signed)
 $ErrorActionPreference = 'Stop'
 $projectDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $PSScriptRoot 'Signing.ps1')
+if ($Signed) {
+    if ([string]::IsNullOrWhiteSpace($env:SIGNING_PUBLISHER)) { throw 'Configure SIGNING_PUBLISHER before building a release.' }
+    $tool = (Get-Command signtool.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $signArgs = @(Get-MusicBarSigningArgs)
+}
 if (-not $SkipBuild) { & (Join-Path $projectDirectory 'build.ps1'); if ($LASTEXITCODE) { throw '构建失败。' } }
 $configPath = Join-Path $projectDirectory 'update-source.json'
 if (-not (Test-Path -LiteralPath $configPath)) { throw '请先在 update-source.json 设置 GitHub repository，格式 owner/MusicBar。' }
@@ -19,7 +25,8 @@ foreach ($existing in Get-ChildItem -LiteralPath $stagePath -Recurse -Force) {
     if (($existing.PSIsContainer -and $relative -notin $allowedDirectories) -or (-not $existing.PSIsContainer -and $relative -notin $files)) { throw '分发暂存目录存在额外文件，请检查后使用干净目录。' }
 }
 foreach ($file in $files) {
-    $source = if ($file -in @('update-source.json','LICENSE','LICENSE.zh-CN.txt','README.md')) { Join-Path $projectDirectory $file } else { Join-Path $projectDirectory ('release\' + $file) }
+    # The GitHub homepage uses repository-only images and links; ship an offline quick start instead.
+    $source = if ($file -eq 'README.md') { Join-Path $projectDirectory 'docs\QUICKSTART.md' } elseif ($file -in @('update-source.json','LICENSE','LICENSE.zh-CN.txt')) { Join-Path $projectDirectory $file } else { Join-Path $projectDirectory ('release\' + $file) }
     $destination = Join-Path $stagePath $file
     New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
     Copy-Item -LiteralPath $source -Destination $destination -Force
@@ -30,12 +37,23 @@ if (-not $CompilerPath) {
     }
 }
 if (-not $CompilerPath -or -not (Test-Path -LiteralPath $CompilerPath)) { throw '需要 Inno Setup 6 或 7，请安装官方版本并用 -CompilerPath 指定 ISCC.exe。' }
-& $CompilerPath "/DAppVersion=$version" "/DSourceDir=$stagePath" "/DOutputDir=$distPath" (Join-Path $PSScriptRoot 'MusicBar.iss')
+$isccArgs = @()
+if ($Signed) {
+    $app = Join-Path $stagePath 'MusicBar.exe'
+    & $tool @signArgs $app
+    if ($LASTEXITCODE -ne 0) { throw 'Application signing failed.' }
+    Assert-MusicBarSignature $app $env:SIGNING_PUBLISHER
+    # $q / $f are ISCC SignTool placeholders. Quote each literal and escape its dollars.
+    $quoted = foreach ($word in (@($tool) + $signArgs)) { '$q' + $word.Replace('$','$$') + '$q' }
+    $isccArgs = @('/DSignRelease', ('/SMusicBarSign=' + ($quoted -join ' ') + ' $f'))
+}
+& $CompilerPath @isccArgs "/DAppVersion=$version" "/DSourceDir=$stagePath" "/DOutputDir=$distPath" (Join-Path $PSScriptRoot 'MusicBar.iss')
 if ($LASTEXITCODE -ne 0) { throw '安装包编译失败。' }
 $portablePath = Join-Path $distPath "MusicBar-Portable-$version.zip"
 Compress-Archive -LiteralPath $stagePath -DestinationPath $portablePath -Force
 $installerName = "MusicBar-Setup-$version.exe"
 $installerPath = Join-Path $distPath $installerName
+if ($Signed) { Assert-MusicBarSignature $installerPath $env:SIGNING_PUBLISHER }
 $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $baseUrl = "https://github.com/$repository/releases/download/v$version"
 $releaseNotes = '查看发布页面了解本次更新内容。'

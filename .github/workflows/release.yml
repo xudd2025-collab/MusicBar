@@ -9,12 +9,16 @@ on:
         required: true
 permissions:
   contents: write
+  id-token: write
 concurrency:
   group: musicbar-release
   cancel-in-progress: false
 jobs:
   release:
     runs-on: windows-latest
+    environment: release
+    env:
+      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,13 +43,42 @@ jobs:
         run: |
           ./build.ps1 -Check
           ./checks/Run-OverlayChecks.ps1 -RenderOnly
+          powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File ./checks/Run-WindowChecks.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Window checks failed.' }
           $version = ([Version](Get-Item release/MusicBar.exe).VersionInfo.FileVersion).ToString(3)
           if ("v$version" -ne $env:RELEASE_TAG) { throw 'Tag and assembly version differ.' }
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      - name: Build clean packages
+      - name: Authenticate release identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build signed packages
         shell: pwsh
-        run: ./installer/Build-Installer.ps1 -SkipBuild
+        env:
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+        run: |
+          foreach ($name in 'SIGNING_ENDPOINT','SIGNING_ACCOUNT','SIGNING_PROFILE','SIGNING_PUBLISHER') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing $name" }
+          }
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Directory |
+            Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' -and [version]$_.Name -ge [version]'10.0.22621.0' -and (Test-Path "$($_.FullName)/x64/signtool.exe") } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $sdk) { throw 'Windows SDK SignTool (x64) not found.' }
+          $env:PATH = "$($sdk.FullName)/x64;$env:PATH"
+          $client = Join-Path $env:RUNNER_TEMP 'musicbar-signing'
+          $zip = "$client.zip"
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/1.0.95/microsoft.trusted.signing.client.1.0.95.nupkg' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '3BFCF1E0A3CB42AF1692F0A8ED45C15DE070C2DE86F28A59B2795D904D8A920F') { throw 'Signing client hash mismatch.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $client
+          $env:SIGNING_DLIB = "$client/bin/x64/Azure.CodeSigning.Dlib.dll"
+          $env:SIGNING_METADATA = "$client/metadata.json"
+          @{ Endpoint=$env:SIGNING_ENDPOINT; CodeSigningAccountName=$env:SIGNING_ACCOUNT; CertificateProfileName=$env:SIGNING_PROFILE } | ConvertTo-Json | Set-Content $env:SIGNING_METADATA -Encoding utf8NoBOM
+          ./installer/Build-Installer.ps1 -SkipBuild -Signed
       - name: Publish release and fallback
         shell: pwsh
         env:

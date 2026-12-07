@@ -7,14 +7,17 @@ namespace MusicBar
     internal sealed class AppHotkey : IDisposable
     {
         internal const int Id = 0x4D42;
+        private const uint ModNoRepeat = 0x4000;
         private IntPtr window;
+        private int registeredKey, registeredModifiers;
         internal bool Registered { get; private set; }
         internal bool Register(IntPtr handle, int modifiers, int key)
         {
             if (!AppSettings.ValidHotkey(key, modifiers)) return false;
+            if (Registered && window == handle && registeredKey == key && registeredModifiers == modifiers) return true;
             Dispose();
-            Registered = RegisterHotKey(handle, Id, (uint)modifiers | 0x4000u, (uint)key);
-            if (Registered) window = handle;
+            Registered = RegisterHotKey(handle, Id, (uint)modifiers | ModNoRepeat, (uint)key);
+            if (Registered) { window = handle; registeredKey = key; registeredModifiers = modifiers; }
             return Registered;
         }
         internal static string Describe(int key, int modifiers)

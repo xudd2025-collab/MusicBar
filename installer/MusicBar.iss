@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.27"
+  #define AppVersion "1.0.29"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\MusicBar"
@@ -9,6 +9,10 @@
 #endif
 
 [Setup]
+#ifdef SignRelease
+SignTool=MusicBarSign
+SignedUninstaller=yes
+#endif
 AppId={{774672F7-379B-48D6-BDFE-563C496290BA}
 AppName=MusicBar
 AppVersion={#AppVersion}

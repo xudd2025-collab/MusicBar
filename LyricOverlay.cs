@@ -385,7 +385,7 @@ namespace MusicBar
             public IntPtr Handle;
             public Rectangle Bounds;
             public DateTime Timestamp;
-            public bool HasControls;
+            public bool HasControls, WeatherSeen, WeatherEnabled, WeatherByTray;
             public List<Rectangle> Rectangles = new List<Rectangle>();
         }
 
@@ -744,24 +744,7 @@ namespace MusicBar
                     return;
                 }
                 occupied.AddRange(cached.Rectangles);
-                // Windows 11's weather/widgets surface can omit a useful UIA rectangle. Reserve
-                // its usual left region as well as all actual button rectangles from the scan.
-                if (OverlayNative.Windows11 && bar.Horizontal)
-                {
-                    int weather = Math.Min(bar.Bounds.Width, (int)Math.Round(180 * bar.Scale));
-                    occupied.Add(new Rectangle(bar.Bounds.Left, bar.Bounds.Top, weather, bar.Bounds.Height));
-                }
-                // Include the clock and unlabelled tray surfaces when the native tray container
-                // is absent. The real tray buttons still add their own larger reserved area.
-                bool nativeTray = false;
-                foreach (Rectangle rectangle in bar.NativeOccupied)
-                    if (bar.Horizontal ? rectangle.Right >= bar.Bounds.Right - 2 : rectangle.Bottom >= bar.Bounds.Bottom - 2) nativeTray = true;
-                if (!nativeTray)
-                {
-                    int tray = (int)Math.Round(240 * bar.Scale);
-                    if (bar.Horizontal) occupied.Add(new Rectangle(Math.Max(bar.Bounds.Left, bar.Bounds.Right - tray), bar.Bounds.Top, Math.Min(tray, bar.Bounds.Width), bar.Bounds.Height));
-                    else occupied.Add(new Rectangle(bar.Bounds.Left, Math.Max(bar.Bounds.Top, bar.Bounds.Bottom - tray), bar.Bounds.Width, Math.Min(tray, bar.Bounds.Height)));
-                }
+                TaskbarGeometry.AddShellReservations(bar, occupied, cached.WeatherEnabled, cached.WeatherByTray, cached.WeatherSeen);
             }
 
             // Keep a copy of the real taskbar geometry while Explorer is available. When a
@@ -1011,10 +994,18 @@ namespace MusicBar
                 result.Bounds = bar.Bounds;
                 try
                 {
+                    result.WeatherEnabled = OverlayNative.Windows11 ? OverlayNative.ExplorerSetting(@"Explorer\Advanced", "TaskbarDa", 1) != 0
+                        : OverlayNative.WindowsBuild >= 19041 && OverlayNative.ExplorerSetting("Feeds", "ShellFeedsTaskbarViewMode", 0) != 2;
+                    result.WeatherByTray = !OverlayNative.Windows11 || OverlayNative.ExplorerSetting(@"Explorer\Advanced", "TaskbarAl", 1) == 0;
                     AutomationElement root = AutomationElement.FromHandle(bar.Handle);
                     if (root != null)
                     {
-                        Condition condition = new OrCondition(
+                        Condition widget = new OrCondition(
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "WidgetsButton"),
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "NewsAndInterestsButton"),
+                            new PropertyCondition(AutomationElement.ClassNameProperty, "AugmentedEntryPointButton"),
+                            new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.AugmentedEntryPointButton"));
+                        Condition condition = new OrCondition(widget,
                             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
                             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
@@ -1024,6 +1015,8 @@ namespace MusicBar
                         CacheRequest request = new CacheRequest();
                         request.Add(AutomationElement.BoundingRectangleProperty);
                         request.Add(AutomationElement.IsOffscreenProperty);
+                        request.Add(AutomationElement.ClassNameProperty);
+                        request.Add(AutomationElement.AutomationIdProperty);
                         request.AutomationElementMode = AutomationElementMode.None;
                         request.TreeScope = TreeScope.Element;
                         AutomationElementCollection controls;
@@ -1042,6 +1035,8 @@ namespace MusicBar
                             int cross = bar.Horizontal ? clipped.Height : clipped.Width;
                             int barCross = bar.Horizontal ? bar.Bounds.Height : bar.Bounds.Width;
                             if (length <= 0 || cross < barCross / 4 || length > barLength * .65) continue;
+                            string className = control.Cached.ClassName, id = control.Cached.AutomationId;
+                            if (id == "WidgetsButton" || id == "NewsAndInterestsButton" || className == "AugmentedEntryPointButton" || className == "Taskbar.AugmentedEntryPointButton") result.WeatherSeen = true;
                             result.Rectangles.Add(clipped);
                             int controlStart = bar.Horizontal ? clipped.Left - bar.Bounds.Left : clipped.Top - bar.Bounds.Top;
                             if (controlStart < barLength * .75) result.HasControls = true;

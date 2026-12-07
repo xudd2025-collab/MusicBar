@@ -1,0 +1,38 @@
+name: Check release candidate
+
+on:
+  push:
+    branches: ['release-prep/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and run tests
+        shell: pwsh
+        run: |
+          ./build.ps1 -Check
+          ./checks/Run-OverlayChecks.ps1 -RenderOnly
+          powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File ./checks/Run-WindowChecks.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Window checks failed.' }
+      - name: Check packages without publishing
+        shell: pwsh
+        run: |
+          ./installer/Build-Installer.ps1 -SkipBuild
+          $manifest = Get-Content dist/update.json -Raw | ConvertFrom-Json
+          $installer = Join-Path dist $manifest.installer.name
+          if ((Get-FileHash -LiteralPath $installer).Hash -ine $manifest.installer.sha256) { throw 'Installer hash mismatch.' }
+          if (-not (Test-Path -LiteralPath "dist/MusicBar-Portable-$($manifest.version).zip" -PathType Leaf)) { throw 'Missing portable package.' }

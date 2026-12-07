@@ -139,7 +139,7 @@ internal static class NetEaseBridgeChecks
     }
     static void VerifyIntegrationRecovery()
     {
-        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"bridge-recovery-"+Guid.NewGuid().ToString("N"));
+        string folder=Path.Combine(Path.GetTempPath(),"MusicBar-bridge-recovery-"+Guid.NewGuid().ToString("N"));
         try {
             var handler=new LyricsHandler();var store=new SettingsStore(folder);
             using(var repository=new LyricRepository(folder,handler))
@@ -162,7 +162,7 @@ internal static class NetEaseBridgeChecks
     }
     static async Task VerifyDirectLyrics()
     {
-        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"native-lyric-check-"+Guid.NewGuid().ToString("N"));
+        string folder=Path.Combine(Path.GetTempPath(),"MusicBar-native-lyric-check-"+Guid.NewGuid().ToString("N"));
         try{
             var handler=new LyricsHandler();
             using(var repository=new LyricRepository(folder,handler)) {

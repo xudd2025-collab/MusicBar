@@ -113,13 +113,22 @@ namespace MusicBar
             status.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
             AcceptButton = enter;
             CancelButton = later;
-            Theme.ApplyDarkControls(this);
+            Theme.BindWindow(this, RefreshBrowserTheme);
         }
 
+        private static CoreWebView2PreferredColorScheme BrowserScheme()
+        { return Theme.IsDaylight ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Dark; }
+        private void RefreshBrowserTheme()
+        {
+            if (closing) return;
+            try { browser.DefaultBackgroundColor = Theme.Surface; if (core != null) core.Profile.PreferredColorScheme = BrowserScheme(); }
+            catch (InvalidOperationException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+        }
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.ApplyDarkWindow(Handle);
+            Theme.ApplyWindowFrame(Handle);
         }
 
         private async void BeginVisit()
@@ -150,7 +159,7 @@ namespace MusicBar
                     initializedCore.Settings.AreHostObjectsAllowed = false;
                     initializedCore.Settings.IsPasswordAutosaveEnabled = false;
                     initializedCore.Settings.IsGeneralAutofillEnabled = false;
-                    initializedCore.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+                    initializedCore.Profile.PreferredColorScheme = BrowserScheme();
                     initializedCore.NavigationStarting += NavigationStarting;
                     initializedCore.NavigationCompleted += NavigationCompleted;
                     initializedCore.NewWindowRequested += NewWindowRequested;
@@ -268,7 +277,7 @@ namespace MusicBar
         private void SetStatus(string text, bool success)
         {
             status.Text = text;
-            status.ForeColor = success ? Color.FromArgb(141, 227, 199) : Theme.Muted;
+            status.ForeColor = success ? Theme.Success : Theme.Muted;
             status.AccessibleDescription = text;
         }
 

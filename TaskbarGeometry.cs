@@ -17,6 +17,8 @@ namespace MusicBar
         public bool Horizontal;
         public int Edge;
         public bool AutoHide;
+        public bool PrimaryTaskbar;
+        public Rectangle TrayBounds, WeatherBounds;
         public readonly List<Rectangle> NativeOccupied = new List<Rectangle>();
     }
 
@@ -79,6 +81,7 @@ namespace MusicBar
 
             TaskbarSnapshot result = new TaskbarSnapshot();
             result.Handle = found;
+            result.PrimaryTaskbar = OverlayNative.ClassName(found) == "Shell_TrayWnd";
             result.Bounds = visibleBar;
             result.MonitorBounds = monitorBounds;
             result.WorkingArea = screen.WorkingArea;
@@ -90,19 +93,48 @@ namespace MusicBar
             OverlayNative.EnumChildWindows(found, delegate(IntPtr child, IntPtr parameter)
             {
                 string name = OverlayNative.ClassName(child);
-                if (name == "TrayNotifyWnd" || name == "Start" || name == "StartButton" || name == "TrayClockWClass")
+                bool weather = name == "DynamicContent" || name == "DynamicContent1" || name == "DynamicContent2";
+                // Win10 taskbar bands (including News and interests) sit beside the task-list
+                // band inside the rebar. The task-list host itself includes unused space.
+                bool band = OverlayNative.ClassName(OverlayNative.GetParent(child)) == "ReBarWindow32" && name != "MSTaskSwWClass" && name != "MSTaskListWClass";
+                if (weather || band || name == "TrayButton" || name == "TrayNotifyWnd" || name == "Start" || name == "StartButton" || name == "TrayClockWClass")
                 {
                     OverlayNative.Rect childRect;
                     if (OverlayNative.IsWindowVisible(child) && OverlayNative.GetWindowRect(child, out childRect))
                     {
                         Rectangle occupied = Rectangle.Intersect(childRect.ToRectangle(), visibleBar);
-                        if (!occupied.IsEmpty) result.NativeOccupied.Add(occupied);
+                        if (occupied.Width > 0 && occupied.Height > 0)
+                        {
+                            result.NativeOccupied.Add(occupied);
+                            if (name == "TrayNotifyWnd") result.TrayBounds = occupied;
+                            if (weather) result.WeatherBounds = occupied;
+                        }
                     }
                 }
                 return true;
             }, IntPtr.Zero);
             snapshot = result;
             return true;
+        }
+
+        // Use screen coordinates from Explorer when available. If it omits the weather
+        // host, reserve space adjacent to the *start of the tray*, not the monitor edge.
+        internal static void AddShellReservations(TaskbarSnapshot bar, List<Rectangle> occupied, bool weatherEnabled, bool weatherByTray, bool weatherSeen)
+        {
+            Rectangle bounds = bar.Bounds, tray = bar.TrayBounds;
+            if (tray.IsEmpty)
+            {
+                int extent = (int)Math.Ceiling(240 * bar.Scale);
+                tray = bar.Horizontal ? Rectangle.FromLTRB(Math.Max(bounds.Left, bounds.Right - extent), bounds.Top, bounds.Right, bounds.Bottom)
+                    : Rectangle.FromLTRB(bounds.Left, Math.Max(bounds.Top, bounds.Bottom - extent), bounds.Right, bounds.Bottom);
+                occupied.Add(tray);
+            }
+            if (!bar.Horizontal || !bar.PrimaryTaskbar || !weatherEnabled || weatherSeen || !bar.WeatherBounds.IsEmpty) return;
+            bool trayAtEnd = tray.Left - bounds.Left >= bounds.Right - tray.Right;
+            int width = (int)Math.Ceiling(200 * bar.Scale);
+            int left = weatherByTray ? (trayAtEnd ? tray.Left - width : tray.Right) : (trayAtEnd ? bounds.Left : bounds.Right - width);
+            var area = Rectangle.Intersect(bounds, new Rectangle(left, bounds.Top, width, bounds.Height));
+            if (area.Width > 0 && area.Height > 0) occupied.Add(area);
         }
 
         // A borderless full-screen app can hide or move the taskbar off-screen. The caller
@@ -565,7 +597,20 @@ namespace MusicBar
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string ServicePack;
         }
 
-        internal static readonly bool Windows11 = ReadWindowsBuild() >= 22000;
+        internal static readonly uint WindowsBuild = ReadWindowsBuild();
+        internal static readonly bool Windows11 = WindowsBuild >= 22000;
+        internal static int ExplorerSetting(string subkey, string name, int fallback)
+        {
+            try
+            {
+                object value = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\" + subkey, name, fallback);
+                return value is int ? (int)value : fallback;
+            }
+            catch (System.Security.SecurityException) { return fallback; }
+            catch (UnauthorizedAccessException) { return fallback; }
+            catch (System.IO.IOException) { return fallback; }
+        }
+        [DllImport("user32.dll")] internal static extern IntPtr GetParent(IntPtr window);
 
         internal static string ClassName(IntPtr window)
         {

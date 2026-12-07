@@ -27,6 +27,18 @@ namespace MusicBar
                 string checkDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "scratch", "root-checks", Guid.NewGuid().ToString("N")));
                 var store = new SettingsStore(checkDirectory);
                 var defaults = store.Load();
+                Check(defaults.InterfaceMode == "auto", "fresh installations use automatic interface colors");
+                var clock = new DateTime(2026, 1, 1);
+                foreach (var mode in new[] { "light", "dark", "auto" })
+                {
+                    defaults.InterfaceMode = mode;
+                    Check(store.Save(defaults) && store.Load().InterfaceMode == mode, "theme mode survives restart: " + mode);
+                    Check(defaults.UseDaylightAt(clock.AddHours(2)) == (mode == "light") && defaults.UseDaylightAt(clock.AddHours(13)) == (mode != "dark"), "manual themes override the clock; automatic follows it");
+                }
+                defaults.InterfaceMode = "invalid"; defaults.Normalize();
+                Check(defaults.InterfaceMode == "auto", "invalid interface mode recovers to automatic");
+                File.WriteAllText(Path.Combine(store.DataDirectory, "settings.json"), "{\"FontSize\":18,\"TextColor\":\"#123456\"}");
+                var legacy = store.Load(); Check(legacy.InterfaceMode == "dark" && legacy.FontSize == 18 && legacy.TextColor == "#123456", "legacy settings keep night mode and personal lyric colors");
                 Check(defaults.MaxCharactersPerLine == 0, "existing lyrics remain unlimited until a character limit is selected");
                 defaults.MaxCharactersPerLine = 12; store.Save(defaults);
                 Check(store.Load().MaxCharactersPerLine == 12, "per-line character limit survives restart");
@@ -536,7 +548,7 @@ namespace MusicBar
 
         private static async Task AutomaticRetryChecks()
         {
-            string root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+            string root = Path.GetFullPath(Path.GetTempPath());
             // Leave room for the cache's atomic-write suffix under legacy
             // .NET Framework MAX_PATH behavior on deeply nested checkouts.
             string directory = Path.Combine(root, "r-" + Guid.NewGuid().ToString("N"));
@@ -745,8 +757,8 @@ namespace MusicBar
 
         private static async Task PlatformIsolationChecks()
         {
-            string root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
-            string directory = Path.Combine(root, "p-" + Guid.NewGuid().ToString("N"));
+            string root = Path.GetFullPath(Path.GetTempPath());
+            string directory = Path.Combine(root, "MusicBar-isolation-" + Guid.NewGuid().ToString("N"));
             using (var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
             {
                 CancellationToken token = cancellation.Token;
@@ -885,10 +897,10 @@ namespace MusicBar
 
         private static async Task PersistentCacheChecks()
         {
-            string root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+            string root = Path.GetFullPath(Path.GetTempPath());
             // Leave room for atomic-write suffixes under Framework MAX_PATH
             // even when a release checkout has a longer directory name.
-            string directory = Path.Combine(root, "p-" + Guid.NewGuid().ToString("N"));
+            string directory = Path.Combine(root, "MusicBar-cache-" + Guid.NewGuid().ToString("N"));
             var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             CancellationToken token = cancellation.Token;
             try

@@ -20,3 +20,7 @@ checks/*
 *.cab
 *.log
 startup-error.txt
+!checks/Run-WindowChecks.ps1
+
+# Curated screenshots for the public user guide.
+!docs/images/*.png

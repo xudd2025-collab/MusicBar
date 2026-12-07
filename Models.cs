@@ -222,6 +222,12 @@ namespace MusicBar
         [DataMember] public string ActiveColor = "#7CCEFF";
         [DataMember] public string TranslationColor = "#AAB8C8";
         [DataMember] public string TranslationActiveColor = "#EAF2FA";
+        [DataMember] public string InterfaceMode = "auto";
+        public const int DayStartHour = 7, NightStartHour = 19;
+        public bool UseDaylightAt(DateTime localTime)
+        {
+            return InterfaceMode == "light" || (InterfaceMode == "auto" && localTime.Hour >= DayStartHour && localTime.Hour < NightStartHour);
+        }
         [DataMember] public string ColorMode = "solid";
         [DataMember] public string GradientEndColor = "#C4A5FF";
         [DataMember] public string TranslationGradientEndColor = "#FFB8D9";
@@ -252,6 +258,7 @@ namespace MusicBar
         [OnDeserializing]
         private void InitializeNewSettings(StreamingContext context)
         {
+            InterfaceMode = "dark"; // Preserve the look of installations that predate this setting.
             // Older portable settings must get the new display defaults as well.
             ShowTranslation = true;
             LongLineScroll = true;
@@ -300,6 +307,7 @@ namespace MusicBar
             if (!ValidColor(ActiveColor)) ActiveColor = "#4ADE80";
             if (!ValidColor(TranslationColor)) TranslationColor = TextColor;
             if (!ValidColor(TranslationActiveColor)) TranslationActiveColor = ActiveColor;
+            if (InterfaceMode != "light" && InterfaceMode != "dark" && InterfaceMode != "auto") InterfaceMode = "auto";
             if (ColorMode != "gradient") ColorMode = "solid";
             if (!ValidColor(GradientEndColor)) GradientEndColor = "#C4A5FF";
             if (!ValidColor(TranslationGradientEndColor)) TranslationGradientEndColor = "#FFB8D9";

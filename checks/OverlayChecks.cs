@@ -110,6 +110,7 @@ namespace MusicBar
 
         internal static void Run(bool includeMouseChecks = true, bool includeAnimationChecks = true)
         {
+            VerifyTrayWeather();
             CharacterLimitRendering();
             VerifyTibetanRendering();
             AppSettings settings = new AppSettings { AuthorWatermarkDismissed = true };
@@ -256,6 +257,32 @@ namespace MusicBar
             Check(state.NextWakeSeconds < .1, "Late-arriving lyrics must shorten their initial hold before the first timer wakeup.");
             for (double tick = .033; tick < .14; tick += .033) state.Advance(tick, .2);
             Check(Math.Abs(state.Offset - 1000) < .01, "A lyric with less than half a second remaining must still reveal its complete tail in time.");
+        }
+
+        private static void VerifyTrayWeather()
+        {
+            foreach (float scale in new[] { 1f, 1.5f })
+            {
+                var bar = BottomBar(1920, 1080, 48, scale);
+                bar.Bounds.Offset(-1920, 0); bar.PrimaryTaskbar = true;
+                var tray = new Rectangle(-280, bar.Bounds.Top, 280, 48); bar.TrayBounds = tray;
+                var reserved = new List<Rectangle> { tray };
+                TaskbarGeometry.AddShellReservations(bar, reserved, true, true, false);
+                Check(reserved.Count == 2 && reserved[1].Right == tray.Left && reserved[1].Width == 200 * scale, "Unreported weather must be reserved before the tray at monitor DPI.");
+                var settings = new AppSettings { Alignment = "right", Width = 420, FollowTaskbar = true };
+                CheckSafe(bar, TaskbarGeometry.Calculate(bar, settings, reserved), reserved);
+                reserved.Clear(); TaskbarGeometry.AddShellReservations(bar, reserved, false, true, false);
+                Check(reserved.Count == 0, "Disabled weather must not consume the taskbar.");
+                TaskbarGeometry.AddShellReservations(bar, reserved, true, false, false);
+                Check(reserved.Count == 1 && reserved[0].Left == bar.Bounds.Left, "Centered Win11 reserves widgets on the opposite edge.");
+                reserved.Clear(); TaskbarGeometry.AddShellReservations(bar, reserved, true, true, true);
+                Check(reserved.Count == 0, "Measured weather must not reserve a second guessed area.");
+                bar.PrimaryTaskbar = false; TaskbarGeometry.AddShellReservations(bar, reserved, true, true, false);
+                Check(reserved.Count == 0, "Secondary displays must not inherit the primary weather fallback.");
+                bar.PrimaryTaskbar = true; bar.TrayBounds = Rectangle.Empty;
+                TaskbarGeometry.AddShellReservations(bar, reserved, true, true, false);
+                Check(reserved.Count == 2 && reserved[1].Right == reserved[0].Left, "When the tray provider is missing both fallback reservations must abut.");
+            }
         }
 
         private static void VerifyFullscreenGeometry()

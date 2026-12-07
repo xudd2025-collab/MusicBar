@@ -8,15 +8,51 @@ namespace MusicBar
 {
     public static class Theme
     {
-        public static readonly Color Background = Color.FromArgb(16, 18, 22);
-        public static readonly Color Surface = Color.FromArgb(25, 28, 34);
-        public static readonly Color Input = Color.FromArgb(34, 38, 46);
-        public static readonly Color Text = Color.FromArgb(241, 244, 248);
-        public static readonly Color Muted = Color.FromArgb(159, 167, 183);
-        public static readonly Color Accent = Color.FromArgb(124, 206, 255);
-        public static readonly Color Border = Color.FromArgb(48, 53, 64);
-        public static readonly Color Navigation = Color.FromArgb(20, 23, 28);
-        public static readonly Color AccentSurface = Color.FromArgb(29, 47, 65);
+        // Only interface colors participate in this palette. Never translate a lyric or swatch color.
+        private enum Role { Background, Surface, Input, Text, Muted, Accent, Border, Navigation, AccentSurface, PrimaryHover, PrimaryDown, SecondaryHover, Success, Warning }
+        private static readonly Color[,] palette = {
+            { Color.FromArgb(unchecked((int)0xFF121215)), Color.FromArgb(unchecked((int)0xFFF3F4F8)) }, // Background
+            { Color.FromArgb(unchecked((int)0xFF202024)), Color.FromArgb(unchecked((int)0xFFFFFFFF)) }, // Surface
+            { Color.FromArgb(unchecked((int)0xFF2F2F34)), Color.FromArgb(unchecked((int)0xFFECEDF2)) }, // Input
+            { Color.FromArgb(unchecked((int)0xFFF1F4F8)), Color.FromArgb(unchecked((int)0xFF1B1D25)) }, // Text
+            { Color.FromArgb(unchecked((int)0xFFB4B4BE)), Color.FromArgb(unchecked((int)0xFF525A69)) }, // Muted
+            { Color.FromArgb(unchecked((int)0xFF71B8FF)), Color.FromArgb(unchecked((int)0xFF075DB5)) }, // Accent
+            { Color.FromArgb(unchecked((int)0xFF414147)), Color.FromArgb(unchecked((int)0xFFCFD4DE)) }, // Border
+            { Color.FromArgb(unchecked((int)0xFF19191C)), Color.FromArgb(unchecked((int)0xFFF9FAFC)) }, // Navigation
+            { Color.FromArgb(unchecked((int)0xFF283E58)), Color.FromArgb(unchecked((int)0xFFDCEBFD)) }, // AccentSurface
+            { Color.FromArgb(unchecked((int)0xFF9BDAFF)), Color.FromArgb(unchecked((int)0xFF064F9C)) }, // PrimaryHover
+            { Color.FromArgb(unchecked((int)0xFF5DB2E5)), Color.FromArgb(unchecked((int)0xFF063D7B)) }, // PrimaryDown
+            { Color.FromArgb(unchecked((int)0xFF263544)), Color.FromArgb(unchecked((int)0xFFDFE6F0)) }, // SecondaryHover
+            { Color.FromArgb(unchecked((int)0xFF8DE3C7)), Color.FromArgb(unchecked((int)0xFF13674F)) }, // Success
+            { Color.FromArgb(unchecked((int)0xFFFFA498)), Color.FromArgb(unchecked((int)0xFFAC312D)) }, // Warning
+        };
+        public static bool IsDaylight { get; private set; }
+        private static Color Ink(Role role) { return palette[(int)role, IsDaylight ? 1 : 0]; }
+        public static Color Background { get { return Ink(Role.Background); } }
+        public static Color Surface { get { return Ink(Role.Surface); } }
+        public static Color Input { get { return Ink(Role.Input); } }
+        public static Color Text { get { return Ink(Role.Text); } }
+        public static Color Muted { get { return Ink(Role.Muted); } }
+        public static Color Accent { get { return Ink(Role.Accent); } }
+        public static Color Border { get { return Ink(Role.Border); } }
+        public static Color Navigation { get { return Ink(Role.Navigation); } }
+        public static Color AccentSurface { get { return Ink(Role.AccentSurface); } }
+        public static Color PrimaryHover { get { return Ink(Role.PrimaryHover); } }
+        public static Color PrimaryDown { get { return Ink(Role.PrimaryDown); } }
+        public static Color SecondaryHover { get { return Ink(Role.SecondaryHover); } }
+        public static Color Success { get { return Ink(Role.Success); } }
+        public static Color Warning { get { return Ink(Role.Warning); } }
+        internal static readonly Color PreviewSurface = Color.FromArgb(34, 40, 52);
+        private static event Action Changed;
+        private static bool initialized;
+        public static void SetDaylight(bool light)
+        {
+            if (initialized && IsDaylight == light) return;
+            bool changed = IsDaylight != light;
+            IsDaylight = light; initialized = true;
+            ApplyProcessTheme();
+            if (changed && Changed != null) Changed();
+        }
         public static Font Font(float size, FontStyle style) { return new Font("Microsoft YaHei UI", size, style); }
         public static Label Label(string text, float size, Color color)
         {
@@ -26,8 +62,8 @@ namespace MusicBar
         {
             var button = new RoundedButton { Text = text, FlatStyle = FlatStyle.Flat, BackColor = primary ? Accent : Input, ForeColor = primary ? Background : Text, Font = Font(10, FontStyle.Regular), Cursor = Cursors.Hand, Height = 38, UseVisualStyleBackColor = false, Margin = new Padding(0, 0, 10, 0) };
             button.FlatAppearance.BorderColor = primary ? Accent : Border;
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(155, 218, 255) : Color.FromArgb(38, 53, 68);
-            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(93, 178, 229) : Surface;
+            button.FlatAppearance.MouseOverBackColor = primary ? PrimaryHover : SecondaryHover;
+            button.FlatAppearance.MouseDownBackColor = primary ? PrimaryDown : Surface;
             return button;
         }
         public static CheckBox Check(string text, bool value)
@@ -51,7 +87,10 @@ namespace MusicBar
         public static Panel Card() { return new BorderPanel { Width = 750, BackColor = Surface, Padding = new Padding(20), Margin = new Padding(0, 0, 16, 16) }; }
         public static ContextMenuStrip Menu()
         {
-            return new ContextMenuStrip { BackColor = Surface, ForeColor = Text, Font = Font(10, FontStyle.Regular), Renderer = new DarkMenuRenderer(), ShowImageMargin = false, Padding = new Padding(6), DropShadowEnabled = true };
+            var menu = new ContextMenuStrip { BackColor = Surface, ForeColor = Text, Font = Font(10, FontStyle.Regular), Renderer = new DarkMenuRenderer(), ShowImageMargin = false, Padding = new Padding(6), DropShadowEnabled = true };
+            Action refresh = delegate { menu.BackColor = Surface; menu.ForeColor = Text; menu.Invalidate(true); };
+            Changed += refresh; menu.Disposed += delegate { Changed -= refresh; };
+            return menu;
         }
         internal static GraphicsPath RoundPath(RectangleF bounds, float radius)
         {
@@ -71,42 +110,85 @@ namespace MusicBar
         }
         private static IntPtr themeModule;
         private static NativeTheme.AllowDarkMode allowDarkMode;
-        public static void EnableNativeDarkMode()
+        private static NativeTheme.PreferredAppMode preferredMode;
+        private static void ApplyProcessTheme()
         {
             try
             {
                 if (Environment.OSVersion.Version.Build < 18362) return;
-                if (themeModule != IntPtr.Zero) return;
-                themeModule = NativeTheme.LoadLibraryEx("uxtheme.dll", IntPtr.Zero, 0x800);
-                if (themeModule == IntPtr.Zero) return;
-                IntPtr proc = NativeTheme.GetProcAddress(themeModule, new IntPtr(135));
-                if (proc != IntPtr.Zero) ((NativeTheme.PreferredAppMode)Marshal.GetDelegateForFunctionPointer(proc, typeof(NativeTheme.PreferredAppMode)))(2);
-                proc = NativeTheme.GetProcAddress(themeModule, new IntPtr(133));
-                if (proc != IntPtr.Zero) allowDarkMode = (NativeTheme.AllowDarkMode)Marshal.GetDelegateForFunctionPointer(proc, typeof(NativeTheme.AllowDarkMode));
+                if (themeModule == IntPtr.Zero)
+                {
+                    themeModule = NativeTheme.LoadLibraryEx("uxtheme.dll", IntPtr.Zero, 0x800);
+                    if (themeModule == IntPtr.Zero) return;
+                    IntPtr proc = NativeTheme.GetProcAddress(themeModule, new IntPtr(135));
+                    if (proc != IntPtr.Zero) preferredMode = (NativeTheme.PreferredAppMode)Marshal.GetDelegateForFunctionPointer(proc, typeof(NativeTheme.PreferredAppMode));
+                    proc = NativeTheme.GetProcAddress(themeModule, new IntPtr(133));
+                    if (proc != IntPtr.Zero) allowDarkMode = (NativeTheme.AllowDarkMode)Marshal.GetDelegateForFunctionPointer(proc, typeof(NativeTheme.AllowDarkMode));
+                }
+                if (preferredMode != null) preferredMode(IsDaylight ? 3 : 2);
             }
             catch { }
         }
-        public static void ApplyDarkControls(Control control)
+        internal static void BindWindow(Form form, Action refreshExtra = null)
         {
-            control.HandleCreated += delegate { ApplyDarkControl(control); };
-            if (control.IsHandleCreated) ApplyDarkControl(control);
-            foreach (Control child in control.Controls) ApplyDarkControls(child);
+            HookHandles(form);
+            Action refresh = delegate
+            {
+                if (form.IsDisposed || form.Disposing) return;
+                Recolor(form);
+                if (form.IsHandleCreated) ApplyWindowFrame(form.Handle);
+                if (refreshExtra != null) refreshExtra();
+                form.Invalidate(true);
+            };
+            Changed += refresh; form.Disposed += delegate { Changed -= refresh; };
         }
-        private static void ApplyDarkControl(Control control)
+        private static void HookHandles(Control control)
+        {
+            control.HandleCreated += delegate { ApplyControlTheme(control); };
+            if (control.IsHandleCreated) ApplyControlTheme(control);
+            foreach (Control child in control.Controls) HookHandles(child);
+        }
+        // Constructors and state changes assign palette colors. Remap only these chrome properties;
+        // preserve transparency, brand artwork, user-selected samples and fixed preview backdrops.
+        private static Color Remap(Color color)
+        {
+            if (color.IsEmpty || color.A != 255) return color;
+            int to = IsDaylight ? 1 : 0;
+            for (int i = 0; i < palette.GetLength(0); i++)
+                if (color.ToArgb() == palette[i, 1 - to].ToArgb()) return palette[i, to];
+            return color;
+        }
+        private static void Recolor(Control c)
+        {
+            Color back = Remap(c.BackColor), fore = Remap(c.ForeColor);
+            if (back != c.BackColor) c.BackColor = back;
+            if (fore != c.ForeColor) c.ForeColor = fore;
+            var link = c as LinkLabel;
+            if (link != null) { link.LinkColor = Remap(link.LinkColor); link.ActiveLinkColor = Remap(link.ActiveLinkColor); link.VisitedLinkColor = Remap(link.VisitedLinkColor); }
+            var button = c as RoundedButton;
+            if (button != null)
+            {
+                var flat = button.FlatAppearance;
+                flat.BorderColor = Remap(flat.BorderColor); flat.MouseOverBackColor = Remap(flat.MouseOverBackColor); flat.MouseDownBackColor = Remap(flat.MouseDownBackColor);
+            }
+            if (c.IsHandleCreated) ApplyControlTheme(c);
+            foreach (Control child in c.Controls) Recolor(child);
+        }
+        private static void ApplyControlTheme(Control control)
         {
             try
             {
-                if (allowDarkMode != null) allowDarkMode(control.Handle, true);
+                if (allowDarkMode != null) allowDarkMode(control.Handle, !IsDaylight);
                 if (control is TextBoxBase || control is ComboBox || control is UpDownBase || control is ListBox || (control is ScrollableControl && !(control is Form)))
-                    NativeTheme.SetWindowTheme(control.Handle, "DarkMode_Explorer", null);
+                    NativeTheme.SetWindowTheme(control.Handle, IsDaylight ? "Explorer" : "DarkMode_Explorer", null);
             }
             catch { }
         }
-        public static void ApplyDarkWindow(IntPtr handle)
+        public static void ApplyWindowFrame(IntPtr handle)
         {
             try
             {
-                int dark = 1;
+                int dark = IsDaylight ? 0 : 1;
                 if (NativeTheme.DwmSetWindowAttribute(handle, 20, ref dark, 4) != 0) NativeTheme.DwmSetWindowAttribute(handle, 19, ref dark, 4);
                 int background = ColorTranslator.ToWin32(Background), text = ColorTranslator.ToWin32(Text), border = ColorTranslator.ToWin32(Border);
                 NativeTheme.DwmSetWindowAttribute(handle, 35, ref background, 4);
@@ -213,6 +295,21 @@ namespace MusicBar
             }
         }
     }
+    internal sealed class GroupedSettingsTable : TableLayoutPanel
+    {
+        public GroupedSettingsTable() { DoubleBuffered = true; }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.ParentBackground(Parent));
+            if (Width < 2 || Height < 2) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var shape = Theme.RoundPath(new RectangleF(0, 0, Width - 1, Height - 1), 16))
+            using (var fill = new SolidBrush(BackColor)) e.Graphics.FillPath(fill, shape);
+            int y = Padding.Top; int[] heights = GetRowHeights();
+            using (var line = new Pen(Theme.Border)) for (int row = 0; row + 1 < heights.Length; row++)
+            { y += heights[row]; e.Graphics.DrawLine(line, Padding.Left, y, Width - Padding.Right, y); }
+        }
+    }
     public sealed class BorderPanel : Panel
     {
         public BorderPanel() { DoubleBuffered = true; }
@@ -234,6 +331,8 @@ namespace MusicBar
     {
         private bool hover, down;
         public bool NavigationButton;
+        public string NavigationSymbol;
+        public Color NavigationTint;
         public bool Selected;
         public bool NotificationDot;
         public bool ShowColorSample;
@@ -254,7 +353,14 @@ namespace MusicBar
                 using (var brush = new SolidBrush(background)) e.Graphics.FillPath(brush, path);
                 if (!NavigationButton) using (var pen = new Pen(Enabled ? FlatAppearance.BorderColor : Theme.Border)) e.Graphics.DrawPath(pen, path);
             }
-            if (NavigationButton && Selected) using (var brush = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(brush, 0, 12, 3, Math.Max(1, Height - 24));
+            if (NavigationButton && NavigationSymbol != null)
+            {
+                int side = Math.Max(16, (int)(Height * .6)), x = Math.Max(5, (Padding.Left - side) / 2);
+                var tile = new Rectangle(x, (Height - side) / 2, side, side);
+                using (var icon = Theme.RoundPath(tile, side * .28f))
+                using (var tint = new SolidBrush(NavigationTint)) e.Graphics.FillPath(tint, icon);
+                TextRenderer.DrawText(e.Graphics, NavigationSymbol, Font, tile, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
             var bounds = new Rectangle(Padding.Left, Padding.Top, Math.Max(1, Width - Padding.Horizontal), Math.Max(1, Height - Padding.Vertical));
             if (ShowColorSample)
             {
@@ -334,8 +440,8 @@ namespace MusicBar
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             float scale = Font.SizeInPoints / 10f, width = 36 * scale, height = 20 * scale, top = (Height - height) / 2;
             using (var path = Theme.RoundPath(new RectangleF(0, top, width, height), height / 2))
-            using (var brush = new SolidBrush(Checked ? Theme.Accent : Theme.Border)) e.Graphics.FillPath(brush, path);
-            using (var brush = new SolidBrush(Checked ? Theme.Background : Theme.Text)) e.Graphics.FillEllipse(brush, Checked ? width - height + 3 * scale : 3 * scale, top + 3 * scale, height - 6 * scale, height - 6 * scale);
+            using (var brush = new SolidBrush(Checked ? Color.FromArgb(48, 165, 94) : Theme.Border)) e.Graphics.FillPath(brush, path);
+            using (var brush = new SolidBrush(Color.White)) e.Graphics.FillEllipse(brush, Checked ? width - height + 3 * scale : 3 * scale, top + 3 * scale, height - 6 * scale, height - 6 * scale);
             TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle((int)(width + 12 * scale), 0, Math.Max(1, Width - (int)(width + 12 * scale)), Height), Enabled ? ForeColor : Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -1, -1));
         }
