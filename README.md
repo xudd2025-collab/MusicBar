@@ -2,7 +2,9 @@
 
 用 **QQ 音乐**或**网易云音乐**放歌时，不用切回播放器，就能在任务栏看到正在唱的那一句。MusicBar 只负责显示歌词，不是新的音乐播放器。
 
-**[↓ 下载 Windows 版](https://github.com/xudd2025-collab/MusicBar/releases/latest)**　·　[看图认识设置](docs/SCREENS.md)　·　[更新记录](CHANGELOG.md)
+**[↓ 下载已发布的 Windows 版](https://github.com/xudd2025-collab/MusicBar/releases/latest)**　·　[看图认识设置](docs/SCREENS.md)　·　[更新记录](CHANGELOG.md)
+
+**v1.0.29 正在准备发布**：新增白天／夜晚／自动主题，并修复 F1 等已绑定快捷键唤出窗口时的任务栏按钮显示。新版发布前，下载入口仍提供上一版。
 
 免费开源 · Windows 10（1809 及以上）/ Windows 11 · 需要 .NET Framework 4.8
 
