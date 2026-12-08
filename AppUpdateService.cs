@@ -35,7 +35,7 @@ namespace MusicBar
 
     public sealed class AppUpdateService : IDisposable
     {
-        private readonly HttpClient client;
+        private readonly HttpClient client, directClient;
         private readonly string cachePath, downloadDirectory;
         public readonly string Repository;
         public UpdateRelease Latest { get; private set; }
@@ -52,11 +52,24 @@ namespace MusicBar
             cachePath = Path.Combine(dataDirectory, "update-cache.json");
             downloadDirectory = Path.Combine(dataDirectory, "updates");
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            client = handler == null ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }) : new HttpClient(handler);
-            client.Timeout = Timeout.InfiniteTimeSpan;
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicBar/" + CurrentVersion);
+            client = CreateClient(handler, true);
+            directClient = handler == null ? CreateClient(null, false) : client;
             Status = Configured ? "等待检查更新" : "更新来源尚未设置";
             try { if (Configured && File.Exists(cachePath)) Latest = ParseManifest(File.ReadAllText(cachePath), Repository); } catch { }
+        }
+
+        private static HttpClient CreateClient(HttpMessageHandler handler, bool useProxy)
+        {
+            var http = new HttpClient(handler ?? new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                UseProxy = useProxy,
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            });
+            http.Timeout = Timeout.InfiniteTimeSpan;
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("MusicBar/" + CurrentVersion);
+            return http;
         }
 
         private static string ReadRepository(string path)
@@ -127,12 +140,20 @@ namespace MusicBar
         }
         private async Task<HttpResponseMessage> GetAsync(string url, CancellationToken token)
         {
+            Uri initialUri;
+            var http = Uri.TryCreate(url, UriKind.Absolute, out initialUri) && GitHubBinaryMediaType(initialUri) != null ? directClient : client;
             for (int redirects = 0; redirects < 6; redirects++)
             {
                 if (!TrustedUrl(url, Repository)) throw new InvalidOperationException("更新地址不属于已配置的发布来源。");
                 HttpResponseMessage response;
+                using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                 using (var headersTimeout = CancellationTokenSource.CreateLinkedTokenSource(token))
-                { headersTimeout.CancelAfter(TimeSpan.FromSeconds(12)); response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, headersTimeout.Token).ConfigureAwait(false); }
+                {
+                    string mediaType = GitHubBinaryMediaType(request.RequestUri);
+                    if (mediaType != null) request.Headers.Accept.ParseAdd(mediaType);
+                    headersTimeout.CancelAfter(TimeSpan.FromSeconds(12));
+                    response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headersTimeout.Token).ConfigureAwait(false);
+                }
                 if ((int)response.StatusCode < 300 || (int)response.StatusCode > 399) return response;
                 var location = response.Headers.Location;
                 response.Dispose();
@@ -141,6 +162,22 @@ namespace MusicBar
             }
             throw new InvalidOperationException("更新下载重定向次数过多。");
         }
+
+        private string GitHubBinaryMediaType(Uri uri)
+        {
+            if (uri.Host != "api.github.com") return null;
+            string root = "/repos/" + Repository + "/";
+            string prefix = root + "releases/assets/";
+            long id;
+            if (uri.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(uri.AbsolutePath.Substring(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0)
+                return "application/octet-stream";
+            if (uri.AbsolutePath.StartsWith(root + "contents/releases/", StringComparison.OrdinalIgnoreCase) &&
+                uri.AbsolutePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return "application/vnd.github.raw+json";
+            return null;
+        }
+
         internal static bool TrustedUrl(string value, string repository)
         {
             Uri uri;
@@ -185,6 +222,12 @@ namespace MusicBar
                     !int.TryParse(label.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out build)) continue;
                 var release = new UpdateRelease { Version = version, Build = build, Notes = Text(root, "body"), ReleaseUrl = Text(root, "html_url"), FileName = Text(asset, "name"), Sha256 = digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest.Substring(7) : "" };
                 string url = Text(asset, "browser_download_url");
+                object id;
+                if (asset != null && asset.TryGetValue("id", out id) && (id is int || id is long) && Convert.ToInt64(id) > 0)
+                {
+                    string assetUrl = "https://api.github.com/repos/" + repository + "/releases/assets/" + Convert.ToInt64(id).ToString(CultureInfo.InvariantCulture);
+                    if (TrustedUrl(assetUrl, repository)) release.DownloadUrls.Add(assetUrl);
+                }
                 if (TrustedUrl(url, repository)) release.DownloadUrls.Add(url);
                 if (Validate(release, repository)) return release;
             }
@@ -214,7 +257,14 @@ namespace MusicBar
             Directory.CreateDirectory(downloadDirectory);
             string destination = Path.Combine(downloadDirectory, release.FileName);
             if (VerifyFile(destination, release.Sha256)) { token.ThrowIfCancellationRequested(); if (progress != null) progress.Report(100); return destination; }
-            var urls = release.DownloadUrls.Concat(new[] { "https://raw.githubusercontent.com/" + Repository + "/updates/releases/v" + release.Version + "/" + release.FileName, "https://cdn.jsdelivr.net/gh/" + Repository + "@updates/releases/v" + release.Version + "/" + release.FileName, "https://fastly.jsdelivr.net/gh/" + Repository + "@updates/releases/v" + release.Version + "/" + release.FileName }).Distinct().ToList();
+            string mirrorPath = "releases/v" + release.PackageVersion.ToString(3) + "/" + release.FileName;
+            string directMirror = "https://api.github.com/repos/" + Repository + "/contents/" + mirrorPath + "?ref=updates";
+            var urls = new[] { directMirror }.Concat(release.DownloadUrls).Concat(new[]
+            {
+                "https://raw.githubusercontent.com/" + Repository + "/updates/" + mirrorPath,
+                "https://cdn.jsdelivr.net/gh/" + Repository + "@updates/" + mirrorPath,
+                "https://fastly.jsdelivr.net/gh/" + Repository + "@updates/" + mirrorPath
+            }).Distinct().ToList();
             foreach (string url in urls)
             {
                 token.ThrowIfCancellationRequested();
@@ -264,6 +314,10 @@ namespace MusicBar
             if (!Regex.IsMatch(expected ?? "", @"\A[0-9a-fA-F]{64}\z") || !File.Exists(path)) return false;
             using (var stream = File.OpenRead(path)) using (var hash = SHA256.Create()) return string.Equals(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", ""), expected, StringComparison.OrdinalIgnoreCase);
         }
-        public void Dispose() { client.Dispose(); }
+        public void Dispose()
+        {
+            client.Dispose();
+            if (directClient != client) directClient.Dispose();
+        }
     }
 }

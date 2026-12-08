@@ -54,7 +54,8 @@ if ($LocalSigned) {
     $certificateHash = (Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash
     $signScript = Join-Path $PSScriptRoot 'Sign-LocalFile.ps1'
     & $signScript -Path (Join-Path $stagePath 'MusicBar.exe') -Thumbprint $cert.Thumbprint
-    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $powershellExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+    $powershell = Join-Path $PSHOME $powershellExe
     $signCommand = '$q' + $powershell.Replace('$','$$') + '$q -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $q' + $signScript.Replace('$','$$') + '$q -Thumbprint ' + $cert.Thumbprint + ' -Path $f'
     $isccArgs = @('/DSignRelease', "/DLocalCertificatePath=$certificatePath", "/DLocalCertificateThumbprint=$($cert.Thumbprint)", "/DLocalCertificateHash=$certificateHash", ('/SMusicBarSign=' + $signCommand))
 }
