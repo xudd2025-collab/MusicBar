@@ -70,10 +70,21 @@ Name: "{autodesktop}\MusicBar"; Filename: "{app}\MusicBar.exe"; IconFilename: "{
 Filename: "{app}\MusicBar.exe"; Description: "启动 MusicBar"; Flags: nowait postinstall skipifsilent
 
 [Code]
-#ifdef LocalCertificatePath
 var
+  UpdatingExistingInstallation: Boolean;
+#ifdef LocalCertificatePath
   CertificatePage: TWizardPage;
+#endif
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    UpdatingExistingInstallation := FileExists(ExpandConstant('{app}\MusicBar.exe'))
+  else if (CurStep = ssPostInstall) and UpdatingExistingInstallation then
+    SaveStringToFile(ExpandConstant('{app}\data\installed-update.txt'), '{#AppVersion}', False);
+end;
+
+#ifdef LocalCertificatePath
 procedure OpenCertificate(Sender: TObject);
 var
   CertificateFile: String;

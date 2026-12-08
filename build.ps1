@@ -28,6 +28,14 @@ foreach ($library in $webViewAssemblies) {
 }
 if (-not (Test-Path -LiteralPath $iconPath)) { throw '缺少 assets\MusicBar.ico，无法构建应用图标。' }
 $arguments = @('/nologo','/target:winexe','/platform:anycpu','/optimize+','/utf8output',('/out:' + (Join-Path $outputPath 'MusicBar.exe')),('/win32manifest:' + (Join-Path $projectDirectory 'app.manifest')),('/win32icon:' + $iconPath),('/resource:' + $iconPath + ',MusicBar.AppIcon.ico'))
+$versionText = Get-Content -LiteralPath (Join-Path $projectDirectory 'AssemblyInfo.cs') -Raw
+$version = [regex]::Match($versionText, 'AssemblyVersion\("(\d+\.\d+\.\d+)\.\d+"\)').Groups[1].Value
+$changelog = Get-Content -LiteralPath (Join-Path $projectDirectory 'CHANGELOG.md') -Raw -Encoding UTF8
+$section = [regex]::Match($changelog, '(?ms)^##\s+' + [regex]::Escape($version) + '[^\r\n]*\r?\n(?<notes>.*?)(?=^##\s|\z)')
+if (!$version -or !$section.Success) { throw '更新记录缺少当前版本。' }
+$releaseNotesPath = Join-Path $outputPath 'release-notes.md'
+$section.Groups['notes'].Value.Trim() | Set-Content -LiteralPath $releaseNotesPath -Encoding UTF8
+$arguments += '/resource:' + $releaseNotesPath + ',MusicBar.ReleaseNotes'
 foreach ($reference in $references) { $arguments += '/r:' + $reference }
 foreach ($library in $webViewAssemblies) { $arguments += '/r:' + (Join-Path $webViewSdkDirectory ('lib\net462\' + $library)) }
 $sourceFiles = @('AppHotkey.cs','AppUpdateService.cs','AssemblyInfo.cs','AuthorProjectDialog.cs','ColorPaletteDialog.cs','DiagnosticsLog.cs','LyricPalettes.cs','LrcParser.cs','LyricController.cs','LyricOverlay.cs','LyricRepository.cs','QQWordLyricDecoder.cs','MainForm.cs','Models.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs','NetEaseLaunchIntegration.cs','Program.cs','SettingsStore.cs','StartupRegistration.cs','TaskbarGeometry.cs','Theme.cs')

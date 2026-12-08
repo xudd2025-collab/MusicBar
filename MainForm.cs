@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -69,10 +70,13 @@ namespace MusicBar
         private RoundedButton versionButton;
         private RoundedButton updateNavigationButton;
         private Button checkUpdateButton, downloadUpdateButton;
-        private Label updateStatus, updateVersion, updateNotes, updateProgressText;
+        private Label updateStatus, updateVersion, updateProgressText;
+        private RichTextBox updateNotes;
+        private Panel nextReleaseCard;
         private DownloadProgress updateProgress;
         private bool updateBusy;
         private string downloadedUpdate = "";
+        private string displayedUpdateNotes;
         private UpdateRelease downloadedRelease;
         private DateTime nextUpdateCheck = DateTime.UtcNow.AddSeconds(5), lastUpdateCheck = DateTime.MinValue;
 
@@ -147,6 +151,7 @@ namespace MusicBar
             {
                 UpdateHotkey();
                 if (pendingTrayStartup) BeginInvoke((MethodInvoker)delegate { if (pendingTrayStartup) { pendingTrayStartup = false; HideSettingsWindow(); } });
+                else ShowInstalledUpdate();
             };
             Shown += delegate
             {
@@ -896,15 +901,21 @@ namespace MusicBar
         private void BuildUpdates()
         {
             var page = Page("软件更新", "发现新版后，点击一次即可下载并打开安装向导。");
-            var card = Theme.Card(); card.Height = 398; card.Margin = new Padding(0, 12, 0, 18);
+            var card = Theme.Card(); card.Height = 210; card.Margin = new Padding(0, 12, 0, 16);
             updateVersion = Theme.Label("当前版本 " + AppUpdateService.VersionLabel, 16, Theme.Text); updateVersion.Font = Theme.Font(16, FontStyle.Bold); updateVersion.SetBounds(24, 20, 730, 38); updateVersion.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(updateVersion);
             updateStatus = Theme.Label("等待检查更新", 10, Theme.Accent); updateStatus.SetBounds(24, 67, 730, 44); updateStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(updateStatus);
-            updateNotes = Theme.Label("", 10, Theme.Muted); updateNotes.AutoEllipsis = true; updateNotes.TextAlign = ContentAlignment.TopLeft; updateNotes.SetBounds(24, 123, 730, 140); updateNotes.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(updateNotes);
-            updateProgress = new DownloadProgress { Visible = false }; updateProgress.SetBounds(24, 285, 658, 20); updateProgress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(updateProgress);
-            updateProgressText = Theme.Label("", 9, Theme.Accent); updateProgressText.Visible = false; updateProgressText.TextAlign = ContentAlignment.MiddleRight; updateProgressText.SetBounds(688, 281, 66, 28); updateProgressText.Anchor = AnchorStyles.Top | AnchorStyles.Right; card.Controls.Add(updateProgressText);
-            card.SizeChanged += delegate { int width = Math.Max(1, card.ClientSize.Width - 48); updateVersion.Width = width; updateStatus.Width = width; updateNotes.Width = width; updateProgress.Width = Math.Max(1, width - 76); updateProgressText.Left = card.ClientSize.Width - 90; };
-            checkUpdateButton = Theme.Button("检查更新", false); checkUpdateButton.SetBounds(24, 330, 125, 40); checkUpdateButton.Click += async delegate { await CheckForUpdates(); }; card.Controls.Add(checkUpdateButton);
-            downloadUpdateButton = Theme.Button("下载并安装", true); downloadUpdateButton.SetBounds(163, 330, 164, 40); downloadUpdateButton.Click += async delegate { await DownloadUpdate(); }; card.Controls.Add(downloadUpdateButton); page.Controls.Add(card);
+            updateProgress = new DownloadProgress { Visible = false }; updateProgress.SetBounds(24, 116, 658, 18); updateProgress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(updateProgress);
+            updateProgressText = Theme.Label("", 9, Theme.Accent); updateProgressText.Visible = false; updateProgressText.TextAlign = ContentAlignment.MiddleRight; updateProgressText.SetBounds(688, 110, 66, 28); updateProgressText.Anchor = AnchorStyles.Top | AnchorStyles.Right; card.Controls.Add(updateProgressText);
+            card.SizeChanged += delegate { int width = Math.Max(1, card.ClientSize.Width - 48); updateVersion.Width = width; updateStatus.Width = width; updateProgress.Width = Math.Max(1, width - 76); updateProgressText.Left = card.ClientSize.Width - 90; };
+            checkUpdateButton = Theme.Button("检查更新", false); checkUpdateButton.SetBounds(24, 146, 125, 40); checkUpdateButton.Click += async delegate { await CheckForUpdates(); }; card.Controls.Add(checkUpdateButton);
+            downloadUpdateButton = Theme.Button("下载并安装", true); downloadUpdateButton.SetBounds(163, 146, 164, 40); downloadUpdateButton.Click += async delegate { await DownloadUpdate(); }; card.Controls.Add(downloadUpdateButton); page.Controls.Add(card);
+            nextReleaseCard = ReleaseNotesCard("可用更新", out updateNotes);
+            page.Controls.Add(nextReleaseCard);
+            RichTextBox currentNotes;
+            page.Controls.Add(ReleaseNotesCard("本次版本更新 · " + AppUpdateService.VersionLabel, out currentNotes));
+            using (var stream = typeof(MainForm).Assembly.GetManifestResourceStream("MusicBar.ReleaseNotes"))
+            using (var reader = stream == null ? null : new StreamReader(stream))
+                SetReleaseNotes(currentNotes, reader == null ? "" : reader.ReadToEnd());
             var hint = Theme.Label("更新检查使用 GitHub 与 jsDelivr 备用线路，下载失败自动切换。\n所有线路暂时不可用时会稍后重试，已发现的更新提示仍会保留。\n安装期间 MusicBar 会退出，设置和缓存会保留，音乐播放器继续运行。", 9, Theme.Muted); hint.Height = 94; page.Controls.Add(hint);
             var releases = new LinkLabel { Text = "查看发布记录 ↗", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Accent, VisitedLinkColor = Theme.Muted, BackColor = Theme.Background, Font = Theme.Font(9, FontStyle.Regular), LinkBehavior = LinkBehavior.HoverUnderline, Margin = new Padding(0, 0, 0, 10) };
             releases.LinkClicked += delegate { var latest = updateService.Latest; OpenUpdateUrl(latest == null ? "https://github.com/" + updateService.Repository + "/releases" : latest.ReleaseUrl); }; releases.Enabled = updateService.Configured; page.Controls.Add(releases);
@@ -913,6 +924,72 @@ namespace MusicBar
             var updateHint = Theme.Label("启动后定期检查；网络恢复后重试。有新版本时右上角显示提示点。", 9, Theme.Muted); updateHint.SetBounds(24, 62, 730, 35); updateHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; updates.Controls.Add(updateHint);
             automatic.CheckedChanged += delegate { if (!updating) { controller.Settings.AutoCheckUpdates = automatic.Checked; controller.Store.Save(controller.Settings); if (automatic.Checked) nextUpdateCheck = DateTime.UtcNow; } }; page.Controls.Add(updates);
         }
+
+        private static Panel ReleaseNotesCard(string title, out RichTextBox notes)
+        {
+            var card = Theme.Card();
+            card.Height = 315;
+            card.Margin = new Padding(0, 0, 0, 16);
+            var heading = Theme.Label(title, 12, Theme.Text);
+            heading.Font = Theme.Font(12, FontStyle.Bold);
+            heading.SetBounds(24, 13, 690, 32);
+            heading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            card.Controls.Add(heading);
+            notes = new RichTextBox
+            {
+                AccessibleName = title,
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None,
+                ReadOnly = true,
+                DetectUrls = false,
+                ScrollBars = RichTextBoxScrollBars.Vertical
+            };
+            notes.SetBounds(24, 54, 702, 240);
+            notes.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            card.Controls.Add(notes);
+            return card;
+        }
+
+        private static void SetReleaseNotes(RichTextBox view, string notes)
+        {
+            view.Clear();
+            if (string.IsNullOrWhiteSpace(notes))
+                notes = "此版本未提供更新说明。";
+
+            using (var bold = new Font(view.Font, FontStyle.Bold))
+            {
+                foreach (string raw in notes.Trim().Replace("\r\n", "\n").Split('\n'))
+                {
+                    string line = raw.TrimEnd();
+                    bool heading = Regex.IsMatch(line, @"^#{1,6}\s");
+                    line = Regex.Replace(line, @"^#{1,6}\s+", "");
+                    line = Regex.Replace(line, @"^[-*]\s+", "•  ");
+                    line = Regex.Replace(line, @"\[([^\]]+)\]\(https?://[^)]+\)", "$1");
+                    line = Regex.Replace(line, @"\*\*([^*]+)\*\*|`([^`]+)`", match => match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value);
+                    view.Select(view.TextLength, 0);
+                    view.SelectionFont = heading ? bold : view.Font;
+                    view.SelectedText = line + "\n";
+                }
+            }
+            view.Select(0, 0);
+            view.ScrollToCaret();
+        }
+
+        private void ShowInstalledUpdate()
+        {
+            string marker = Path.Combine(controller.Store.DataDirectory, "installed-update.txt");
+            try
+            {
+                if (!File.Exists(marker) || File.ReadAllText(marker).Trim() != AppUpdateService.CurrentVersion.ToString(3))
+                    return;
+                File.Delete(marker);
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+            SelectPage(SettingsPage.Updates);
+        }
+
         private void RefreshUpdateView()
         {
             var latest = updateService.Latest; bool available = latest != null && latest.IsNew;
@@ -925,7 +1002,12 @@ namespace MusicBar
             versionButton.AccessibleDescription = available ? "发现新版本 v" + latest.Version : "点击查看软件更新";
             updateVersion.Text = "当前版本 " + AppUpdateService.VersionLabel + (available ? "    →    v" + latest.Version : "");
             updateStatus.Text = updateService.Status;
-            updateNotes.Text = available ? "新版说明\n\n" + (string.IsNullOrWhiteSpace(latest.Notes) ? "此版本未提供更新说明。" : latest.Notes) : "发现新版本时，这里会显示更新内容。\n\n点击「下载并安装」后，程序会下载并校验安装包，\n随后打开安装向导并退出 MusicBar。";
+            nextReleaseCard.Visible = available;
+            if (available && (displayedUpdateNotes == null || displayedUpdateNotes != latest.Notes))
+            {
+                displayedUpdateNotes = latest.Notes ?? "";
+                SetReleaseNotes(updateNotes, displayedUpdateNotes);
+            }
             checkUpdateButton.Enabled = !updateBusy && updateService.Configured;
             downloadUpdateButton.Enabled = !updateBusy && available;
         }
@@ -1343,6 +1425,7 @@ namespace MusicBar
             RefreshTheme(DateTime.Now);
             ApplyApplicationIconVisibility();
             if (!Visible) Show();
+            ShowInstalledUpdate();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (!IsHandleCreated) return;
             IntPtr target = Handle;

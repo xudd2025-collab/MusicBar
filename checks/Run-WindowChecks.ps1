@@ -68,6 +68,26 @@ try {
     if (($lyrics -join '|') -ne (($settings.TextColor, $settings.ActiveColor, $settings.ColorMode) -join '|')) { throw 'Theme switch altered lyric colors.' }
     $type.GetField('versionButton',$flags).GetValue($form).PerformClick()
     if (-not $pages[5].Visible) { throw 'Header version button did not select Updates.' }
+    $releaseCard = $pages[5].Controls[0].Controls | Where-Object {
+        $_.Controls | Where-Object AccessibleName -like '本次版本更新*'
+    }
+    $releaseNotes = $releaseCard.Controls | Where-Object AccessibleName -like '本次版本更新*'
+    if (-not $releaseNotes -or -not $releaseNotes.Visible -or -not $releaseNotes.ReadOnly -or
+        $releaseNotes.ScrollBars -ne 'Vertical' -or $releaseNotes.Text.Contains('###') -or
+        $releaseNotes.Text.Contains('**') -or $releaseNotes.Text.IndexOf('新增功能') -lt 0 -or
+        $releaseNotes.Text.IndexOf('Bug 修复') -le $releaseNotes.Text.IndexOf('新增功能') -or
+        -not $releaseNotes.Text.TrimEnd().EndsWith('SmartScreen 仍可能提示。')) { throw 'Complete, ordered release notes were not displayed.' }
+    $nav[0].PerformClick()
+    $marker = Join-Path $store.DataDirectory 'installed-update.txt'
+    New-Item -ItemType Directory -Path $store.DataDirectory -Force | Out-Null
+    '0.0.0' | Set-Content -LiteralPath $marker -Encoding Ascii
+    $form.RestoreWindow()
+    if ($pages[5].Visible) { throw 'A different version marker opened release notes.' }
+    [MusicBar.AppUpdateService]::CurrentVersion.ToString(3) | Set-Content -LiteralPath $marker -Encoding Ascii
+    $form.RestoreWindow()
+    if (-not $pages[5].Visible -or (Test-Path -LiteralPath $marker)) { throw 'Upgrade did not show current release notes once.' }
+    $nav[0].PerformClick(); $form.RestoreWindow()
+    if ($pages[5].Visible) { throw 'Release notes opened again after the update was acknowledged.' }
     $form.Close(); if ($form.Visible -or $tray.Visible) { throw 'Close did not return to hidden tray mode.' }
     [void]$type.GetMethod('ToggleWindow',$flags).Invoke($form, @()); if (-not $form.ShowInTaskbar -or -not $form.Visible) { throw 'Second restore failed.' }
     'Window checks passed: tray startup, hotkey restore, seven navigation pages, update shortcut, close and restore; light/dark, synchronized settings and automatic day/night boundaries.'
