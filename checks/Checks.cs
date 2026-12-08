@@ -27,6 +27,7 @@ namespace MusicBar
                 MultilingualBodianChecks().GetAwaiter().GetResult();
                 BodianTransportLayoutChecks();
                 BodianSyncChecks();
+                BodianBackgroundChecks();
                 DisplayAnnotationChecks();
                 string checkDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "scratch", "root-checks", Guid.NewGuid().ToString("N")));
                 var store = new SettingsStore(checkDirectory);
@@ -636,6 +637,70 @@ namespace MusicBar
                 }
             }
             finally { if (Directory.Exists(store.DataDirectory)) Directory.Delete(store.DataDirectory, true); }
+        }
+
+        private static void BodianBackgroundChecks()
+        {
+            var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var track = new MusicSnapshot { Player = MusicPlayer.Bodian, Title = "Première", Artist = "A",
+                PlatformTrackId = "1", DurationSeconds = 200, IsPlaying = true, TimestampUtc = start };
+            var nextTrack = new MusicSnapshot { Player = MusicPlayer.Bodian, Title = "夜に駆ける", Artist = "B",
+                PlatformTrackId = "2", DurationSeconds = 250 };
+            var past = new BodianReader.PlaybackHistory { Track = track, StartedUtc = start.AddSeconds(-170) };
+            var reader = new BodianReader();
+            reader.UpdatePlayback(track, 99, true, true, past, start);
+            var hidden = reader.UpdatePlayback(null, null, false, true, past, start.AddSeconds(.5));
+            Check(hidden.IsPlaying && hidden.PositionSeconds == 198.5 && hidden.PlatformTrackId == "1",
+                "Hiding the window preserves the current position even when old history has a different start time.");
+            var ended = reader.UpdatePlayback(null, null, false, true, past, start.AddSeconds(2.2));
+            Check(ended.PositionSeconds == 199.3, "A slow or interrupted poll has bounded interpolation.");
+            ended = reader.UpdatePlayback(null, null, false, true, past, start.AddSeconds(3));
+            Check(!ended.IsPlaying && ended.PositionSeconds == 200, "The finished track stops when there is no newer recording.");
+
+            var history = new BodianReader.PlaybackHistory { Track = nextTrack, StartedUtc = start.AddSeconds(3.3) };
+            var next = reader.UpdatePlayback(null, null, false, true, history, start.AddSeconds(3.7));
+            Check(next.IsPlaying && next.PlatformTrackId == "2" && Math.Abs(next.PositionSeconds - .4) < .001,
+                "Background auto-advance starts the next recording from its own start time.");
+            var stale = reader.UpdatePlayback(track, 99, false, true, history, start.AddSeconds(4.4));
+            Check(stale.PlatformTrackId == "2" && Math.Abs(stale.PositionSeconds - 1.1) < .001,
+                "An old accessibility tree cannot replace the recording observed in history.");
+            var paused = reader.UpdatePlayback(null, null, false, false, history, start.AddSeconds(4.9));
+            var resumed = reader.UpdatePlayback(null, null, false, true, history, start.AddSeconds(20));
+            Check(!paused.IsPlaying && resumed.IsPlaying && paused.PositionSeconds == resumed.PositionSeconds,
+                "The estimated clock stops on pause and resumes without counting the paused time.");
+            var visible = nextTrack.Copy();
+            visible.TimestampUtc = start.AddSeconds(20.2);
+            visible.IsPlaying = true;
+            var aligned = reader.UpdatePlayback(visible, 14, true, true, history, visible.TimestampUtc);
+            Check(aligned.PositionSeconds == 35 && aligned.Status.EndsWith("播放栏进度"),
+                "A fresh foreground slider reanchors the playback position.");
+            var replay = new BodianReader.PlaybackHistory { Track = nextTrack, StartedUtc = start.AddSeconds(22) };
+            var restarted = reader.UpdatePlayback(null, null, false, true, replay, start.AddSeconds(22.5));
+            Check(restarted.PositionSeconds == .5 && restarted.PlatformTrackId == aligned.PlatformTrackId,
+                "A newly written playback event for the same recording can restart the clock in the background.");
+
+            var expired = new BodianReader().UpdatePlayback(null, null, false, true, past, start.AddMinutes(2));
+            Check(expired == null, "A background cold start ignores history for a track that should have already finished.");
+            var cold = new BodianReader();
+            Check(cold.UpdatePlayback(null, null, false, false, history, start.AddSeconds(4)) == null &&
+                cold.UpdatePlayback(null, null, false, true, history, start.AddSeconds(4.5)).PlatformTrackId == "2",
+                "Starting MusicBar while Bodian is minimized can recover the current song once its audio session is active.");
+
+            var home = new BodianReader();
+            home.UpdatePlayback(track, 99, true, true, past, start);
+            var missingSlider = home.UpdatePlayback(visible, null, true, true, history, start.AddSeconds(3.8));
+            Check(missingSlider.PlatformTrackId == "2" && missingSlider.HasTimeline && Math.Abs(missingSlider.PositionSeconds - .5) < .001,
+                "The foreground home page can follow a new song when it does not expose a progress slider.");
+            var frozenHome = new BodianReader();
+            frozenHome.UpdatePlayback(track, 99, true, true, past, start);
+            for (int i = 1; i <= 12; i++)
+            {
+                var bar = track.Copy();
+                bar.TimestampUtc = start.AddSeconds(i * .35);
+                var observed = frozenHome.UpdatePlayback(bar, 99, true, true, history, bar.TimestampUtc);
+                if (i == 12) Check(observed.PlatformTrackId == "2" && observed.IsPlaying && observed.PositionSeconds > .8,
+                    "A foreground player that keeps reporting a frozen bar follows the new playback record.");
+            }
         }
 
         private static void DisplayAnnotationChecks()
