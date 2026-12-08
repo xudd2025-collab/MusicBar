@@ -1,4 +1,16 @@
 ﻿# Windows Authenticode release guard. Never import a private key into the workspace.
+function Assert-MusicBarLocalSignature([string]$File, [string]$Thumbprint) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $File
+    # Windows PowerShell maps CERT_E_UNTRUSTEDROOT to UnknownError. Compare the
+    # localized Windows message for that HRESULT to reject other verification errors.
+    $untrustedRoot = [ComponentModel.Win32Exception]::new(-2146762487).Message
+    $expectedTrustError = $signature.Status -in @('UnknownError','NotTrusted') -and
+        $signature.StatusMessage.TrimEnd('.') -eq $untrustedRoot.TrimEnd('.')
+    if ($null -eq $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $Thumbprint -or
+        ($signature.Status -ne 'Valid' -and !$expectedTrustError)) {
+        throw "Invalid development signature on $File ($($signature.Status): $($signature.StatusMessage))."
+    }
+}
 function Assert-MusicBarSignature([string]$File, [string]$Publisher) {
     if ([string]::IsNullOrWhiteSpace($Publisher)) { throw 'Missing expected certificate subject (SIGNING_PUBLISHER).' }
     $signature = Get-AuthenticodeSignature -LiteralPath $File

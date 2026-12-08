@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.29"
+  #define AppVersion "1.0.33"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\MusicBar"
@@ -44,6 +44,9 @@ Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 
 [Files]
+#ifdef LocalCertificatePath
+Source: "{#LocalCertificatePath}"; DestName: "MusicBar-Local.cer"; Flags: dontcopy
+#endif
 Source: "{#SourceDir}\MusicBar.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\MusicBar.exe.config"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\MusicBar.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -67,6 +70,71 @@ Name: "{autodesktop}\MusicBar"; Filename: "{app}\MusicBar.exe"; IconFilename: "{
 Filename: "{app}\MusicBar.exe"; Description: "启动 MusicBar"; Flags: nowait postinstall skipifsilent
 
 [Code]
+#ifdef LocalCertificatePath
+var
+  CertificatePage: TWizardPage;
+
+procedure OpenCertificate(Sender: TObject);
+var
+  CertificateFile: String;
+  ErrorCode: Integer;
+begin
+  try
+    CertificateFile := ExpandConstant('{tmp}\MusicBar-Local.cer');
+    if not FileExists(CertificateFile) then
+      ExtractTemporaryFile('MusicBar-Local.cer');
+    if CompareText(GetSHA256OfFile(CertificateFile), '{#LocalCertificateHash}') <> 0 then
+      RaiseException('证书文件的 SHA-256 校验值不匹配。');
+    if not ShellExec('open', CertificateFile, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+      RaiseException(SysErrorMessage(ErrorCode));
+  except
+    MsgBox('无法打开签名证书。你仍可以继续安装。' + #13#10 + GetExceptionMessage, mbError, MB_OK);
+  end;
+end;
+
+procedure InitializeWizard();
+var
+  Instructions: TNewStaticText;
+  OpenButton: TNewButton;
+begin
+  if WizardSilent then
+    Exit;
+  CertificatePage := CreateCustomPage(wpWelcome, '签名证书', '你可以先查看并安装证书，再继续安装 MusicBar。');
+  Instructions := TNewStaticText.Create(CertificatePage);
+  Instructions.Parent := CertificatePage.Surface;
+  Instructions.AutoSize := False;
+  Instructions.WordWrap := True;
+  Instructions.Width := CertificatePage.SurfaceWidth;
+  Instructions.Caption := '此安装包使用 MusicBar 的自签名证书。请先确认安装包来源。' + #13#10#13#10 +
+    '打开证书后，如需信任，请点击「安装证书」，依次选择「当前用户」「将所有的证书放入下列存储」和「受信任的根证书颁发机构」，并在 Windows 的提示中确认。' + #13#10#13#10 +
+    '指纹（SHA-1）：{#LocalCertificateThumbprint}' + #13#10#13#10 +
+    '点击「下一步」可继续安装，也可以跳过证书导入。';
+  Instructions.AdjustHeight;
+
+  OpenButton := TNewButton.Create(CertificatePage);
+  OpenButton.Parent := CertificatePage.Surface;
+  OpenButton.Caption := '打开签名证书';
+  OpenButton.Top := Instructions.Top + Instructions.Height + ScaleY(12);
+  OpenButton.Width := ScaleX(136);
+  OpenButton.Height := ScaleY(25);
+  OpenButton.OnClick := @OpenCertificate;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+var
+  RegistryPath: String;
+begin
+  Result := False;
+  if WizardSilent then
+    Exit;
+  if PageID = CertificatePage.ID then
+  begin
+    RegistryPath := 'Software\Microsoft\SystemCertificates\Root\Certificates\{#LocalCertificateThumbprint}';
+    Result := RegValueExists(HKCU, RegistryPath, 'Blob') or RegValueExists(HKLM, RegistryPath, 'Blob');
+  end;
+end;
+#endif
+
 function InitializeSetup(): Boolean;
 var Release: Cardinal;
 begin

@@ -140,7 +140,12 @@ internal static class NetEaseBridgeChecks
     static void VerifyIntegrationRecovery()
     {
         string folder=Path.Combine(Path.GetTempPath(),"MusicBar-bridge-recovery-"+Guid.NewGuid().ToString("N"));
+        var previousContext=SynchronizationContext.Current;
+        var uiContext=new System.Windows.Forms.WindowsFormsSynchronizationContext();
         try {
+            // This console entry point has no UI context on some hosts. Run the
+            // recovery continuation on the same thread that asserts the lyric.
+            SynchronizationContext.SetSynchronizationContext(uiContext);
             var handler=new LyricsHandler();var store=new SettingsStore(folder);
             using(var repository=new LyricRepository(folder,handler))
             using(var controller=new LyricController(new AppSettings { HideInstrumental=false },store,repository)) {
@@ -158,7 +163,11 @@ internal static class NetEaseBridgeChecks
                 controller.Settings.NetEaseEnabled=false;controller.SettingsChanged(false);
                 Check(!controller.NeedsNetEaseIntegration&&!controller.Snapshot.HasTrack,"Disabling NetEase clears the integration requirement");
             }
-        } finally { if(Directory.Exists(folder))Directory.Delete(folder,true); }
+        } finally {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            uiContext.Dispose();
+            if(Directory.Exists(folder))Directory.Delete(folder,true);
+        }
     }
     static async Task VerifyDirectLyrics()
     {

@@ -1,5 +1,13 @@
 # 正式发布与 Windows 签名
 
+## 本地开发包
+
+运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-Installer.ps1 -LocalSigned`。脚本在当前用户的个人证书存储创建或复用 MusicBar 本地开发证书，使用 SHA-256 签署暂存的主程序、卸载程序和安装包。便携包、安装包、公开证书与校验值在 `dist\local`。首次生成的私钥不可导出。自签名开发证书没有公共信任或 SmartScreen 下载信誉。
+
+双击 `MusicBar-Install-版本号.exe` 即可开始安装。首次使用时，Windows 会弹出证书导入向导，由用户确认是否信任当前账户的 MusicBar 自签名证书。取消会结束安装。用户确认后，启动器验证安装包的 SHA-256 和 Authenticode 签名，再自动打开 MusicBar 安装向导。已信任该证书的电脑会直接进入安装。SmartScreen 仍可能在启动器或安装向导打开前提示。
+
+直接运行自签名安装包时，向导也提供「签名证书」页面，可打开内置证书或跳过。检测到同一证书已导入根证书存储时和静默安装时会略过此页。
+
 `Build-Installer.ps1` 默认构建未签名的开发包。对外发布请加 `-Signed`：暂存区的 `MusicBar.exe` 先签名并验签，再由 Inno Setup 自身调用同一工具签名卸载程序和外层安装程序。最后验证安装程序，并从最终文件生成 ZIP、更新清单和 SHA-256。打包不改原始编译输出；如需已签名的主程序，请从正式便携包获取。未配置签名、发行者不符或没有时间戳会中止正式发布。
 
 ## GitHub Actions（不需要上传私钥）
@@ -25,4 +33,4 @@ v1.0.29 由维护者批准手动发布未签名版本；签名自动发布流程
 .\installer\Build-Installer.ps1 -Signed
 ```
 
-不要为了使测试包变成「已信任」而安装自签名根证书。签名能验证发布者，但 Windows 仍会评估下载信誉；签名本身不保证新版本没有 SmartScreen 提示。已有 v1.0.27 下载不会因源码更新而改变。
+正式发布所需的公共信任由签名服务商提供。签名能验证发布者，但 Windows 仍会评估下载信誉，签名本身不保证新版本没有 SmartScreen 提示。已有 v1.0.27 下载不会因源码更新而改变。

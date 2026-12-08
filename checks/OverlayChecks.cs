@@ -41,6 +41,19 @@ namespace MusicBar
                 overlay.SetLyrics("Ref:rain · Aimer (エメ)", "", "", true);
                 using (var bitmap = CurrentBitmap(overlay, 420, 72))
                     Check((string)PrivateField(PrivateField(overlay, "_currentLine"), "_text") == "Ref:rain · Aimer (エメ)", "Song information remains complete while lyrics are unavailable.");
+                settings.MaxCharactersPerLine = 0; overlay.UpdateSettings(settings);
+                foreach (string text in new[] { "Blue · 夜明け", "별빛", "Été", "Луна", "ضوء القمر", "אור ירח", "चाँदनी", "แสงจันทร์" })
+                {
+                    overlay.SetLyrics(text, "", "", true);
+                    using (var bitmap = CurrentBitmap(overlay, 420, 72))
+                    {
+                        object drawing = PrivateField(overlay, "_currentLine");
+                        bool rtl = text == "ضوء القمر" || text == "אור ירח";
+                        Check((string)PrivateField(drawing, "_text") == text &&
+                            ((SizeF)PrivateField(drawing, "_glyphSize")).Width > 0 && (bool)PrivateField(drawing, "_rightToLeft") == rtl,
+                            "Multilingual overlay preserves the original and lays out the expected reading direction: " + text);
+                    }
+                }
             }
         }
 
@@ -372,7 +385,7 @@ namespace MusicBar
             {
                 AppSettings settings = new AppSettings { AuthorWatermarkDismissed = true, OverlayEnabled = false, FontSize = 18 };
                 overlay.UpdateSettings(settings);
-                overlay.SetLineTiming("timer|0", 1.6, true);
+                overlay.SetLineTiming("", 1.6, true);
                 const string lyric = "真实计时滚动 · 这是一句足够长的歌词，开头、中间和最后的文字都需要显示出来 · 完整结尾";
                 overlay.SetLyrics(lyric, "", true);
                 TaskbarSnapshot bar = OffscreenBar(true);
@@ -390,7 +403,7 @@ namespace MusicBar
                 {
                     if (clock.Elapsed.TotalSeconds >= nextNotification)
                     {
-                        overlay.SetLineTiming("timer|0", 1.6 - clock.Elapsed.TotalSeconds, true);
+                        overlay.SetLineTiming("", 1.6 - clock.Elapsed.TotalSeconds, true);
                         overlay.SetLyrics(lyric, "", true);
                         overlay.SetPreview(false);
                         nextNotification += .1;
@@ -403,26 +416,27 @@ namespace MusicBar
                 Check(ticks > 2 && Math.Abs(state.Offset - state.MaximumOffset) < .01 && Math.Abs(painted - state.Offset) < .01,
                     "The real WinForms timer must paint the complete tail despite periodic player notifications.");
                 Check(!timer.Enabled, "A completed lyric must stop animation wakeups until the next line.");
-                overlay.SetLineTiming("timer|0", double.NaN, true);
+                overlay.SetLineTiming("", double.NaN, true);
                 overlay.SetLyrics(lyric, "", true);
                 Check(!timer.Enabled && state.Offset == state.MaximumOffset,
                     "Periodic notifications after the line deadline must not restart completed scrolling.");
-                overlay.SetLineTiming("timer|0", double.NaN, false);
+                overlay.SetLineTiming("", double.NaN, false);
                 Check(!timer.Enabled, "Pausing must stop animation wakeups.");
-                overlay.SetLineTiming("timer|0", double.NaN, true);
+                overlay.SetLineTiming("", double.NaN, true);
                 Check(!timer.Enabled && state.Offset == state.MaximumOffset, "Resuming a completed lyric must keep its ending.");
                 const string translation = "TRANSLATION · Every word of this long translated sentence remains visible until its complete ending · FINAL WORDS";
+                overlay.SetLineTiming("timer|0", 1.6, true);
                 overlay.SetLyrics(lyric, "", translation, true);
+                overlay.SetKaraokeProgress(.42, .42);
                 typeof(LyricOverlay).GetMethod("ApplyLayout", InstancePrivate).Invoke(overlay,
                     new object[] { bar, controls, TaskbarGeometry.Calculate(bar, settings, controls) });
                 ((Timer)PrivateField(overlay, "_layoutTimer")).Stop();
                 LyricScrollState second = ScrollFor(overlay, "_secondLine");
-                Check(state.Offset == state.MaximumOffset && second.MaximumOffset > 0 && timer.Enabled,
-                    "An unfinished translation must keep the shared timer running after the original finishes.");
-                second.Advance(second.LastTime + .5 + second.MaximumOffset / 40, double.NaN);
+                Check(state.MaximumOffset > 0 && second.MaximumOffset > 0 && !timer.Enabled,
+                    "Timed bilingual lyrics repaint on playback frames without a separate marquee timer.");
                 typeof(LyricOverlay).GetMethod("AnimateOverlay", InstancePrivate).Invoke(overlay, null);
-                Check(second.Offset == second.MaximumOffset && !timer.Enabled,
-                    "The shared timer must stop once both the original and translation reach their endings.");
+                Check(Math.Abs(state.Offset / state.MaximumOffset - .42) < .001 && Math.Abs(second.Offset / second.MaximumOffset - .42) < .001,
+                    "A redraw during a vocal rest keeps both rows at the same sung fraction.");
                 overlay.SetLineTiming("timer|1", 1.6, true);
                 Check(state.Offset == 0 && second.Offset == 0, "A new timed occurrence must restart both rows even with identical text.");
                 Check(OverlayNative.GetForegroundWindow() == foreground, "Animated drawing must preserve native foreground focus.");
@@ -495,18 +509,22 @@ namespace MusicBar
                     CheckMargins(start);
                     SaveDark(start, "overlay-scroll-start.png");
                     object path = PrivateField(PrivateField(overlay, "_currentLine"), "_path");
-                    double firstStart = first.LastTime, secondStart = second.LastTime;
-                    first.Advance(firstStart + .5 + first.MaximumOffset / 80, double.NaN);
+                    overlay.SetKaraokeProgress(.5, .5);
                     using (Bitmap middle = CurrentBitmap(overlay, 300, 60))
                     {
                         Check(PixelDifference(start, middle, new Rectangle(0, 0, 300, 30)) > 500, "Advancing a long line must reveal a different middle section.");
-                        Check(PixelDifference(start, middle, new Rectangle(0, 30, 300, 30)) == 0, "Original and translated rows must scroll independently.");
+                        Check(PixelDifference(start, middle, new Rectangle(0, 30, 300, 30)) > 500 &&
+                            first.Offset == .5 * first.MaximumOffset && second.Offset == .5 * second.MaximumOffset,
+                            "Different-width translations scroll at the same sung fraction as the original.");
                         Check(object.ReferenceEquals(path, PrivateField(PrivateField(overlay, "_currentLine"), "_path")), "Animation frames must reuse the complete glyph path.");
                         CheckMargins(middle);
                         SaveDark(middle, "overlay-scroll-middle.png");
                     }
-                    first.Advance(firstStart + .5 + first.MaximumOffset / 40, double.NaN);
-                    second.Advance(secondStart + .5 + second.MaximumOffset / 40, double.NaN);
+                    overlay.SetKaraokeProgress(.15, .15);
+                    using (Bitmap backward = CurrentBitmap(overlay, 300, 60))
+                        Check(first.Offset == .15 * first.MaximumOffset && second.Offset == .15 * second.MaximumOffset,
+                            "A seek within one line moves both rows back immediately.");
+                    overlay.SetKaraokeProgress(1, 1);
                     using (Bitmap tail = CurrentBitmap(overlay, 300, 60))
                     {
                         Check(Math.Abs(first.Offset - first.MaximumOffset) < .01 && Math.Abs(second.Offset - second.MaximumOffset) < .01, "Both rows must be able to display their complete endings.");
@@ -553,10 +571,11 @@ namespace MusicBar
                 overlay.SetLyrics(original, "下一句歌词", "", true);
                 using (Bitmap oneRow = CurrentBitmap(overlay, 300, 60)) { }
                 LyricScrollState current = ScrollFor(overlay, "_currentLine");
-                current.Advance(current.LastTime + 1.5, double.NaN);
+                overlay.SetKaraokeProgress(.6, .6);
                 overlay.SetLyrics(original, "下一句歌词", translation, true);
                 using (Bitmap arrivingTranslation = CurrentBitmap(overlay, 300, 60))
-                    Check(current.Offset > 0 && ScrollFor(overlay, "_secondLine").Offset == 0, "A late translation must reset only its row, preserving the original's progress.");
+                    Check(current.Offset == current.MaximumOffset * .6 && ScrollFor(overlay, "_secondLine").Offset == ScrollFor(overlay, "_secondLine").MaximumOffset * .6,
+                        "A late translation immediately joins the current singing position.");
                 settings.TwoLines = true;
                 overlay.UpdateSettings(settings);
                 Check((string)typeof(LyricOverlay).GetMethod("SecondText", InstancePrivate).Invoke(overlay, new object[] { false }) == translation, "Translation must take precedence over next-line display.");
@@ -958,8 +977,7 @@ namespace MusicBar
                 using (Bitmap beforeScroll = CurrentBitmap(overlay, 240, 60))
                 {
                     LyricScrollState scroll = ScrollFor(overlay, "_currentLine");
-                    double maximum = scroll.MaximumOffset;
-                    scroll.Reset(0); scroll.Configure(maximum, 40, 0); scroll.Advance(1.5, double.NaN);
+                    overlay.SetKaraokeProgress(40 / scroll.MaximumOffset, 0);
                     using (Bitmap afterScroll = CurrentBitmap(overlay, 240, 60))
                     {
                         Check(Math.Abs((double)PrivateField(PrivateField(overlay, "_currentLine"), "PaintedOffset") - 40) < .001,

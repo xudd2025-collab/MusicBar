@@ -4,21 +4,37 @@ using System.Windows.Forms;
 
 namespace MusicBar
 {
-    internal sealed class AppHotkey : IDisposable
+    internal sealed class AppHotkey : NativeWindow, IDisposable
     {
-        internal const int Id = 0x4D42;
+        private const int Id = 0x4D42;
         private const uint ModNoRepeat = 0x4000;
-        private IntPtr window;
+        private readonly Action pressed;
         private int registeredKey, registeredModifiers;
         internal bool Registered { get; private set; }
-        internal bool Register(IntPtr handle, int modifiers, int key)
+
+        internal AppHotkey(Action pressed) { this.pressed = pressed; }
+
+        internal bool Register(int modifiers, int key)
         {
             if (!AppSettings.ValidHotkey(key, modifiers)) return false;
-            if (Registered && window == handle && registeredKey == key && registeredModifiers == modifiers) return true;
-            Dispose();
-            Registered = RegisterHotKey(handle, Id, (uint)modifiers | ModNoRepeat, (uint)key);
-            if (Registered) { window = handle; registeredKey = key; registeredModifiers = modifiers; }
+            if (Registered && registeredKey == key && registeredModifiers == modifiers) return true;
+            if (Handle == IntPtr.Zero) CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+            Unregister();
+            Registered = RegisterHotKey(Handle, Id, (uint)modifiers | ModNoRepeat, (uint)key);
+            if (Registered) { registeredKey = key; registeredModifiers = modifiers; }
             return Registered;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x0312 && message.WParam.ToInt32() == Id)
+            {
+                int combination = message.LParam.ToInt32();
+                if (Registered && (combination >> 16) == registeredKey && (combination & 0xF) == registeredModifiers)
+                    pressed();
+                return;
+            }
+            base.WndProc(ref message);
         }
         internal static string Describe(int key, int modifiers)
         {
@@ -36,10 +52,15 @@ namespace MusicBar
                 ((modifiers & 1) != 0 ? "Alt + " : "") +
                 ((modifiers & 4) != 0 ? "Shift + " : "") + name;
         }
+        internal void Unregister()
+        {
+            if (Registered) UnregisterHotKey(Handle, Id);
+            Registered = false;
+        }
         public void Dispose()
         {
-            if (window != IntPtr.Zero) UnregisterHotKey(window, Id);
-            window = IntPtr.Zero; Registered = false;
+            Unregister();
+            if (Handle != IntPtr.Zero) DestroyHandle();
         }
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);

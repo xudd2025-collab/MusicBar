@@ -16,19 +16,19 @@ namespace MusicBar
         private readonly LyricController controller;
         private readonly LyricOverlay overlay;
         private readonly NotifyIcon tray;
-        private readonly Panel content = new Panel();
+        private readonly Panel content = new Panel { BackColor = Color.Transparent };
         private enum SettingsPage { Player, Library, Appearance, Placement, General, Updates, About }
         private readonly List<Panel> pages = new List<Panel>();
         private readonly List<Button> navigation = new List<Button>();
         private Label headerStatus, footerStatus, songTitle, songArtist, liveLine, liveTranslation, connectionHint, qqStatus, neteaseStatus, lyricStatus, manualStatus;
-        private Label positionLabel;
+        private Label positionLabel, bodianStatus;
         private Label lyricCacheStatus, lyricCacheResult;
         private Button previewButton, manualButton, usePlayerButton, dragButton, neteaseLaunchButton;
         private readonly System.Windows.Forms.Timer neteaseStartTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private string pendingNetEasePath = "", neteaseRecoveryStatus = "";
         private DateTime neteaseStartDeadline;
         private bool verifyingNetEaseStart;
-        private CheckBox qqSwitch, neteaseSwitch, overlaySwitch, onlineSwitch, positionLock;
+        private CheckBox qqSwitch, neteaseSwitch, bodianSwitch, overlaySwitch, onlineSwitch, positionLock;
         private ComboBox preferred, lyricSource, positionAlignment;
         private TextBox query;
         private ListBox results;
@@ -55,10 +55,14 @@ namespace MusicBar
         private Label startupHint;
         private readonly List<ComboBox> themePickers = new List<ComboBox>();
         private static readonly string[] themeModes = { "auto", "light", "dark" };
+        private Action refreshShellAppearance;
+        private Action refreshTrackArtwork;
 
         private bool pendingTrayStartup;
         private readonly AppUpdateService updateService;
-        private readonly AppHotkey appHotkey = new AppHotkey();
+        private readonly AppHotkey appHotkey;
+        private bool recordingHotkey;
+        private DateTime nextHotkeyRetry;
         private Label hotkeyHint;
         private readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
         private readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 1000 };
@@ -72,24 +76,26 @@ namespace MusicBar
         private UpdateRelease downloadedRelease;
         private DateTime nextUpdateCheck = DateTime.UtcNow.AddSeconds(5), lastUpdateCheck = DateTime.MinValue;
 
-        private const int SwRestore = 9;
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr window, int command);
-        [DllImport("user32.dll")]
-        private static extern bool BringWindowToTop(IntPtr window);
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetLastActivePopup(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
 
         public MainForm(LyricController controller, LyricOverlay overlay, bool startInTray = false)
         {
             this.controller = controller;
             this.overlay = overlay;
+            appHotkey = new AppHotkey(ToggleWindow);
             RefreshTheme(DateTime.Now);
             pendingTrayStartup = startInTray;
-            ShowInTaskbar = !startInTray;
             updateService = new AppUpdateService(AppDomain.CurrentDomain.BaseDirectory, controller.Store.DataDirectory);
             RememberNetEasePath();
             Text = "任务栏歌词 · MusicBar";
@@ -103,7 +109,7 @@ namespace MusicBar
             MinimumSize = new Size(1050, 780);
             StartPosition = FormStartPosition.CenterScreen;
             BuildInterface();
-            Theme.BindWindow(this);
+            Theme.BindWindow(this, delegate { refreshShellAppearance(); refreshTrackArtwork(); });
             var menu = Theme.Menu();
             menu.Items.Add("打开插件和歌词设置", null, delegate { RestoreWindow(); });
             menu.Items.Add("显示 / 隐藏任务栏歌词", null, delegate
@@ -137,7 +143,11 @@ namespace MusicBar
                 if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSettingsWindow(); }
             };
             Resize += delegate { if (WindowState == FormWindowState.Minimized) { HideSettingsWindow(); } };
-            Shown += delegate { ApplyApplicationIconVisibility(); if (pendingTrayStartup) BeginInvoke((MethodInvoker)delegate { if (pendingTrayStartup) { pendingTrayStartup = false; HideSettingsWindow(); } }); };
+            Shown += delegate
+            {
+                UpdateHotkey();
+                if (pendingTrayStartup) BeginInvoke((MethodInvoker)delegate { if (pendingTrayStartup) { pendingTrayStartup = false; HideSettingsWindow(); } });
+            };
             Shown += delegate
             {
                 if (!startInTray && !controller.Settings.AuthorWatermarkDismissed && !controller.Settings.AuthorNoticeShown)
@@ -150,6 +160,11 @@ namespace MusicBar
             // This UI timer also runs in the tray. Read wall-clock time rather than counting
             // elapsed hours so resuming from sleep or changing time zone corrects the theme.
             updateTimer.Tick += delegate { if (controller.Settings.InterfaceMode == "auto") RefreshTheme(DateTime.Now); };
+            updateTimer.Tick += delegate
+            {
+                if (controller.Settings.EnableHotkey && !recordingHotkey && !appHotkey.Registered && DateTime.UtcNow >= nextHotkeyRetry)
+                    UpdateHotkey();
+            };
             updateTimer.Tick += async delegate { if (controller.Settings.AutoCheckUpdates && !updateBusy && DateTime.UtcNow >= nextUpdateCheck) await CheckForUpdates(); };
             NetworkChange.NetworkAvailabilityChanged += NetworkAvailabilityChanged;
             updateTimer.Start();
@@ -160,30 +175,21 @@ namespace MusicBar
         {
             base.OnHandleCreated(e);
             Theme.ApplyWindowFrame(Handle);
-            UpdateHotkey();
-        }
-        protected override void OnHandleDestroyed(EventArgs e)
-        {
-            appHotkey.Dispose(); base.OnHandleDestroyed(e);
-        }
-        protected override void WndProc(ref Message message)
-        {
-            if (message.Msg == 0x0312 && message.WParam.ToInt32() == AppHotkey.Id)
-            { ToggleWindow(); return; }
-            base.WndProc(ref message);
         }
         private void UpdateHotkey()
         {
+            if (recordingHotkey || exiting) return;
             bool enabled = controller.Settings.EnableHotkey;
-            bool success = false;
-            if (enabled && IsHandleCreated) success = appHotkey.Register(Handle, controller.Settings.EffectiveHotkeyModifiers, controller.Settings.EffectiveHotkeyKey);
-            else appHotkey.Dispose();
-            if (hotkeyHint != null) hotkeyHint.Text = !enabled ? "快捷键已关闭，可再次运行 MusicBar 打开设置。" : success ? "按 " + AppHotkey.Describe(controller.Settings.EffectiveHotkeyKey, controller.Settings.EffectiveHotkeyModifiers) + " 显示设置窗口，再按一次隐藏；歌词继续运行。\n点击按键框可录入 F1 等单个功能键或组合键。" : "快捷键未注册，可能已被系统或其他软件占用；请设置另一组合。";
+            nextHotkeyRetry = DateTime.UtcNow.AddSeconds(5);
+            if (enabled) appHotkey.Register(controller.Settings.EffectiveHotkeyModifiers, controller.Settings.EffectiveHotkeyKey);
+            else appHotkey.Unregister();
+            if (hotkeyHint != null) hotkeyHint.Text = !enabled ? "快捷键已关闭，可再次运行 MusicBar 打开设置。" : appHotkey.Registered ? "按 " + AppHotkey.Describe(controller.Settings.EffectiveHotkeyKey, controller.Settings.EffectiveHotkeyModifiers) + " 显示设置窗口，再按一次隐藏。\n点击按键框可录入 F1 等单个功能键或组合键。" : "快捷键暂不可用。可以从托盘打开设置，或尝试更换组合键。";
+            ApplyApplicationIconVisibility();
         }
         private bool SaveHotkey(bool custom, int key, int modifiers)
         {
             if (!AppSettings.ValidHotkey(key, modifiers)) return false;
-            if (controller.Settings.EnableHotkey && IsHandleCreated && !appHotkey.Register(Handle, modifiers, key))
+            if (controller.Settings.EnableHotkey && !appHotkey.Register(modifiers, key))
             {
                 UpdateHotkey();
                 hotkeyHint.Text = "该组合键被系统或其他软件占用，未保存。原快捷键已保留，请换一个组合。";
@@ -200,36 +206,53 @@ namespace MusicBar
 
         private void BuildInterface()
         {
-            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, BackColor = Theme.Background };
+            var shell = new GlassBackdrop { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(16, 15, 18, 14) };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            var header = new Panel { Width = ClientSize.Width, Dock = DockStyle.Fill, BackColor = Theme.Navigation };
-            var mark = Theme.Label("♫", 23, Theme.Accent); mark.BackColor = Theme.AccentSurface; mark.TextAlign = ContentAlignment.MiddleCenter; mark.SetBounds(24, 21, 44, 44); header.Controls.Add(mark);
-            var title = Theme.Label("MusicBar", 20, Theme.Text); title.Font = Theme.Font(20, FontStyle.Bold); title.SetBounds(84, 16, 250, 34); header.Controls.Add(title);
-            var subtitle = Theme.Label("让每一句，都留在任务栏", 9, Theme.Muted); subtitle.SetBounds(86, 50, 360, 23); header.Controls.Add(subtitle);
-            var statusCard = Theme.Card(); statusCard.Padding = new Padding(14, 0, 14, 0); statusCard.SetBounds(715, 25, 290, 36); statusCard.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            headerStatus = Theme.Label("●  等待播放器", 9, Theme.Accent); headerStatus.AutoEllipsis = true; headerStatus.Dock = DockStyle.Fill; statusCard.Controls.Add(headerStatus); header.Controls.Add(statusCard);
-            versionButton = (RoundedButton)Theme.Button(AppUpdateService.VersionLabel, false); versionButton.SetBounds(1020, 25, 110, 36); versionButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            versionButton.AccessibleName = "当前版本与软件更新"; versionButton.Click += delegate { SelectPage(SettingsPage.Updates); }; header.Controls.Add(versionButton);
-            shell.Controls.Add(header, 0, 0);
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 0, 28, 0) };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210)); body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            var sidebar = new FlowLayoutPanel { AutoScroll = true, Dock = DockStyle.Fill, BackColor = Theme.Navigation, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16, 22, 16, 0), Margin = new Padding(0, 0, 24, 0) };
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(24, 0, 8, 6) };
+            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106));
+            headerStatus = Theme.Label("●  等待播放器", 9, Theme.Muted);
+            headerStatus.AutoEllipsis = true; headerStatus.Dock = DockStyle.Fill; headerStatus.Margin = Padding.Empty;
+            var statusPill = new BorderPanel { Anchor = AnchorStyles.Left, Size = new Size(190, 32), Padding = new Padding(13, 0, 8, 0), Margin = Padding.Empty };
+            statusPill.Controls.Add(headerStatus); header.Controls.Add(statusPill, 0, 0);
+            versionButton = (RoundedButton)Theme.Button(AppUpdateService.VersionLabel, false);
+            versionButton.Anchor = AnchorStyles.Right; versionButton.Size = new Size(106, 32); versionButton.Margin = Padding.Empty;
+            versionButton.AccessibleName = "当前版本与软件更新"; versionButton.Click += delegate { SelectPage(SettingsPage.Updates); }; header.Controls.Add(versionButton, 1, 0);
+            shell.Controls.Add(header, 1, 0);
+
+            var railGlass = new BorderPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2) };
+            var rail = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent, RowCount = 3, ColumnCount = 1, Margin = Padding.Empty };
+            rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, 87));
+            rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
+            var brand = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.Transparent };
+            var logo = new TrackArtwork(18); logo.SetBounds(15, 17, 42, 42);
+            var title = Theme.Label("MusicBar", 16, Theme.Text);
+            var glassTitleFont = new Font("Segoe UI", 16, FontStyle.Bold);
+            var classicTitleFont = new Font("Segoe UI", 23, FontStyle.Bold);
+            title.Disposed += delegate { glassTitleFont.Dispose(); classicTitleFont.Dispose(); };
+            var subtitle = Theme.Label("任务栏歌词", 8, Theme.Muted); subtitle.SetBounds(66, 42, 106, 20);
+            brand.Controls.Add(logo); brand.Controls.Add(title); brand.Controls.Add(subtitle); rail.Controls.Add(brand, 0, 0);
+            var sidebar = new FlowLayoutPanel { AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(11, 2, 10, 0), Margin = Padding.Empty };
             string[] names = { "播放概览", "歌词管理", "歌词外观", "位置与行为", "常规设置", "软件更新", "关于" };
-            Color[] tints = { Color.FromArgb(197, 55, 87), Color.FromArgb(36, 112, 127), Color.FromArgb(118, 77, 173), Color.FromArgb(56, 103, 176), Color.FromArgb(91, 98, 118), Color.FromArgb(44, 114, 174), Color.FromArgb(99, 92, 146) };
-            string[] symbols = { "♪", "≡", "✦", "⊙", "⚙", "↓", "i" };
+            // Segoe MDL2 Assets ships with the minimum supported Windows release.
+            string[] symbols = { "\uE8D6", "\uE8A5", "\uE790", "\uE8F0", "\uE713", "\uE896", "\uE946" };
             for (int i = 0; i < names.Length; i++)
             {
                 var index = (SettingsPage)i;
                 if (index == SettingsPage.Player || index == SettingsPage.Appearance || index == SettingsPage.General)
                 {
-                    var group = Theme.Label(index == SettingsPage.Player ? "音乐资料库" : index == SettingsPage.Appearance ? "任务栏歌词" : "应用", 9, Theme.Muted);
-                    group.Size = new Size(152, 24); group.Margin = new Padding(8, i == 0 ? 0 : 12, 0, 4); sidebar.Controls.Add(group);
+                    var group = Theme.Label(index == SettingsPage.Player ? "音乐" : index == SettingsPage.Appearance ? "歌词显示" : "应用", 8, Theme.Muted);
+                    group.Size = new Size(152, 21); group.Margin = new Padding(10, i == 0 ? 0 : 15, 0, 5); sidebar.Controls.Add(group);
                 }
-                var button = Theme.Button(names[i], false); button.Width = 152; button.Height = 38; button.TextAlign = ContentAlignment.MiddleLeft; button.Padding = new Padding(42, 0, 6, 0); button.Margin = new Padding(0, 0, 0, 3); ((RoundedButton)button).NavigationButton = true;
-                ((RoundedButton)button).NavigationSymbol = symbols[i]; ((RoundedButton)button).NavigationTint = tints[i];
+                var button = (RoundedButton)Theme.Button(names[i], false); button.Width = 173; button.Height = 40; button.TextAlign = ContentAlignment.MiddleLeft; button.Padding = new Padding(45, 0, 8, 0); button.Margin = new Padding(0, 0, 0, 4); button.NavigationButton = true;
+                button.NavigationSymbol = symbols[i];
                 if (index == SettingsPage.Updates)
                 {
                     updateNavigationButton = (RoundedButton)button;
@@ -237,28 +260,52 @@ namespace MusicBar
                 }
                 button.Click += delegate { SelectPage(index); }; sidebar.Controls.Add(button); navigation.Add(button);
             }
-            var notice = Theme.Label("关闭设置不影响歌词\n再次打开可继续调整", 8, Theme.Muted); notice.Size = new Size(152, 58); notice.Margin = new Padding(4, 14, 0, 8); sidebar.Controls.Add(notice);
-            var quit = Theme.Button("退出 MusicBar", false); quit.Width = 152; quit.Click += delegate { ExitApplication(); }; sidebar.Controls.Add(quit);
-            content.Dock = DockStyle.Fill;
-            body.Controls.Add(sidebar, 0, 0); body.Controls.Add(content, 1, 0); shell.Controls.Add(body, 0, 1);
-            var footer = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
-            footerStatus = Theme.Label("设置自动保存 · 歌词浮层不抢占鼠标", 8, Theme.Muted); footerStatus.Dock = DockStyle.Fill; footerStatus.Padding = new Padding(28, 0, 20, 0); footerStatus.AutoEllipsis = true;
+            rail.Controls.Add(sidebar, 0, 1);
+            var quit = Theme.Button("退出 MusicBar", false); quit.Dock = DockStyle.Fill; quit.Margin = new Padding(16, 10, 16, 18); quit.Click += delegate { ExitApplication(); }; rail.Controls.Add(quit, 0, 2);
+            railGlass.NavigationPane = true;
+            railGlass.Controls.Add(rail); shell.Controls.Add(railGlass, 0, 0); shell.SetRowSpan(railGlass, 3);
+            content.Dock = DockStyle.Fill; content.Margin = new Padding(24, 0, 0, 0); shell.Controls.Add(content, 1, 1);
+            var footer = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
+            footerStatus = Theme.Label("设置自动保存", 8, Theme.Muted); footerStatus.Dock = DockStyle.Fill; footerStatus.Padding = new Padding(24, 0, 20, 0); footerStatus.AutoEllipsis = true;
             authorWatermark = new LinkLabel { Text = "免费开源  ·  作者 xudd2025-collab", Width = 286, Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleCenter,
                 LinkColor = Theme.Muted, ActiveLinkColor = Theme.Accent, VisitedLinkColor = Theme.Muted, Font = Theme.Font(8, FontStyle.Regular),
                 LinkBehavior = LinkBehavior.HoverUnderline, AccessibleName = "作者水印，查看原作者项目", Visible = !controller.Settings.AuthorWatermarkDismissed };
             authorWatermark.LinkClicked += delegate { ShowAuthorProject(); };
-            footer.Controls.Add(footerStatus); footer.Controls.Add(authorWatermark); shell.Controls.Add(footer, 0, 2);
+            footer.Controls.Add(footerStatus); footer.Controls.Add(authorWatermark); shell.Controls.Add(footer, 1, 2);
             Controls.Add(shell);
+            refreshShellAppearance = delegate
+            {
+                bool glass = Theme.IsGlass;
+                shell.SuspendLayout();
+                rail.SuspendLayout();
+                shell.Padding = glass ? new Padding(16, 15, 18, 14) : Padding.Empty;
+                shell.ColumnStyles[0].Width = glass ? 202 : 192;
+                shell.RowStyles[0].Height = glass ? 48 : 56;
+                header.Margin = glass ? new Padding(24, 0, 8, 6) : new Padding(28, 10, 28, 4);
+                content.Margin = glass ? new Padding(24, 0, 0, 0) : new Padding(28, 0, 28, 0);
+                statusPill.Padding = glass ? new Padding(13, 0, 8, 0) : Padding.Empty;
+                statusPill.PaintSurface = glass;
+                railGlass.Padding = glass ? new Padding(2) : Padding.Empty;
+                rail.RowStyles[0].Height = glass ? 87 : 94;
+                logo.Visible = glass;
+                title.Font = glass ? glassTitleFont : classicTitleFont;
+                title.Bounds = glass ? new Rectangle(64, 14, 125, 30) : new Rectangle(17, 12, 165, 45);
+                subtitle.Bounds = glass ? new Rectangle(66, 42, 106, 20) : new Rectangle(21, 57, 150, 22);
+                foreach (var button in navigation) button.Width = glass ? 173 : 166;
+                rail.ResumeLayout(true);
+                shell.ResumeLayout(true);
+            };
+            refreshShellAppearance();
             BuildPlugins(); BuildLyrics(); BuildSettings(); BuildPlacement(); BuildGeneral(); BuildUpdates(); BuildAbout(); SelectPage(SettingsPage.Player);
         }
         private FlowLayoutPanel Page(string title, string subtitle)
         {
-            var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Theme.Background };
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Background, Padding = new Padding(0, 14, 0, 16) };
+            var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Color.Transparent };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Color.Transparent, Padding = new Padding(0, 10, 0, 16) };
             host.Controls.Add(flow);
             host.SizeChanged += delegate
             {
-                int width = Math.Max(400, host.ClientSize.Width);
+                int width = Math.Max(400, host.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
                 flow.MinimumSize = new Size(width, 0); flow.MaximumSize = new Size(width, 0); flow.Width = width;
                 foreach (Control child in flow.Controls)
                 {
@@ -267,9 +314,9 @@ namespace MusicBar
                     child.Width = childWidth;
                 }
             };
-            var heading = new Panel { Height = 68, Width = 800, Margin = new Padding(0) };
-            var name = Theme.Label(title, 19, Theme.Text); name.Font = Theme.Font(19, FontStyle.Bold); name.SetBounds(0, 0, 800, 36); name.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            var description = Theme.Label(subtitle, 9, Theme.Muted); description.SetBounds(0, 39, 800, 25); description.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            var heading = new Panel { Height = 76, Width = 800, Margin = new Padding(0) };
+            var name = Theme.Label(title, 26, Theme.Text); name.Font = Theme.Font(26, FontStyle.Bold); name.SetBounds(0, 0, 800, 46); name.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            var description = Theme.Label(subtitle, 9, Theme.Muted); description.SetBounds(2, 47, 798, 24); description.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             heading.Controls.Add(name); heading.Controls.Add(description); flow.Controls.Add(heading);
             pages.Add(host); content.Controls.Add(host); return flow;
         }
@@ -279,9 +326,7 @@ namespace MusicBar
             for (int i = 0; i < pages.Count; i++)
             {
                 pages[i].Visible = i == index;
-                navigation[i].BackColor = i == index ? Theme.Input : Theme.Background;
                 navigation[i].ForeColor = i == index ? Theme.Accent : Theme.Muted;
-                navigation[i].FlatAppearance.BorderSize = i == index ? 1 : 0;
                 ((RoundedButton)navigation[i]).Selected = i == index; navigation[i].Invalidate();
             }
             pages[index].BringToFront();
@@ -298,45 +343,53 @@ namespace MusicBar
         private void BuildPlugins()
         {
             var page = Page("播放概览", "查看正在播放的歌曲、连接播放器，或调整歌词。");
-            var now = Theme.Card(); now.Height = 206; now.Margin = new Padding(0, 8, 0, 16);
-            var label = Theme.Label("正在播放", 9, Theme.Muted); label.SetBounds(20, 14, 240, 24); now.Controls.Add(label);
-            songTitle = Theme.Label("等待播放歌曲", 20, Theme.Text); songTitle.AutoEllipsis = true; songTitle.Font = Theme.Font(20, FontStyle.Bold); songTitle.SetBounds(20, 42, 710, 40); songTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songTitle);
-            songArtist = Theme.Label("打开播放器并开始播放", 10, Theme.Muted); songArtist.AutoEllipsis = true; songArtist.SetBounds(20, 86, 710, 26); songArtist.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songArtist);
-            liveLine = Theme.Label("歌词将在这里和任务栏同步显示", 12, Theme.Accent); liveLine.AutoEllipsis = true; liveLine.SetBounds(20, 121, 710, 30); liveLine.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveLine);
-            liveTranslation = Theme.Label("有译文时会在这里和任务栏第二行显示", 10, Theme.Muted); liveTranslation.AutoEllipsis = true; liveTranslation.SetBounds(20, 158, 710, 28); liveTranslation.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveTranslation); page.Controls.Add(now);
-            var pair = new TableLayoutPanel { Height = 156, ColumnCount = 2, RowCount = 1, BackColor = Theme.Background, Margin = new Padding(0, 0, 0, 18) };
-            pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            var qqCard = PluginCard(MusicPlayer.QQMusic, out qqSwitch, out qqStatus); qqCard.Dock = DockStyle.Fill; qqCard.Margin = new Padding(0, 0, 8, 0);
-            var cloudCard = PluginCard(MusicPlayer.NetEase, out neteaseSwitch, out neteaseStatus); cloudCard.Dock = DockStyle.Fill; cloudCard.Margin = new Padding(8, 0, 0, 0);
-            pair.Controls.Add(qqCard, 0, 0); pair.Controls.Add(cloudCard, 1, 0); page.Controls.Add(pair);
+            var now = (BorderPanel)Theme.Card(); now.Highlighted = true; now.Height = 182; now.Margin = new Padding(0, 8, 0, 16);
+            var artwork = new TrackArtwork(31);
+            artwork.SetBounds(24, 24, 134, 134); now.Controls.Add(artwork);
+            var sleeve = new RecordSleeve();
+            sleeve.SetBounds(16, 16, 150, 150); now.Controls.Add(sleeve);
+            refreshTrackArtwork = delegate { artwork.Visible = Theme.IsGlass; sleeve.Visible = !Theme.IsGlass; };
+            refreshTrackArtwork();
+            var label = Theme.Label("当前曲目", 9, Theme.Muted); label.SetBounds(190, 12, 240, 23); now.Controls.Add(label);
+            songTitle = Theme.Label("", 23, Theme.Text); songTitle.AutoEllipsis = true; songTitle.Font = Theme.Font(23, FontStyle.Bold); songTitle.SetBounds(188, 35, 540, 42); songTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songTitle);
+            songArtist = Theme.Label("", 10, Theme.Muted); songArtist.AutoEllipsis = true; songArtist.SetBounds(190, 77, 538, 26); songArtist.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songArtist);
+            var rule = new Panel { BackColor = Theme.Border }; rule.SetBounds(190, 110, 538, 1); rule.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(rule);
+            liveLine = Theme.Label("", 11, Theme.Accent); liveLine.AutoEllipsis = true; liveLine.SetBounds(190, 116, 538, 27); liveLine.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveLine);
+            liveTranslation = Theme.Label("", 9, Theme.Muted); liveTranslation.AutoEllipsis = true; liveTranslation.SetBounds(190, 144, 538, 25); liveTranslation.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveTranslation); page.Controls.Add(now);
+            var playersRow = new TableLayoutPanel { Height = 164, ColumnCount = 3, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 16) };
+            for (int i = 0; i < 3; i++) playersRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
+            playersRow.Controls.Add(PluginCard(MusicPlayer.QQMusic, out qqSwitch, out qqStatus), 0, 0);
+            playersRow.Controls.Add(PluginCard(MusicPlayer.NetEase, out neteaseSwitch, out neteaseStatus), 1, 0);
+            playersRow.Controls.Add(PluginCard(MusicPlayer.Bodian, out bodianSwitch, out bodianStatus), 2, 0);
+            page.Controls.Add(playersRow);
             var s = controller.Settings; var players = SettingsGrid("播放器优先级");
-            preferred = Theme.Combo(); preferred.Items.AddRange(new object[] { "自动选择正在播放的播放器", "优先 QQ 音乐", "优先网易云音乐" }); preferred.SelectedIndex = (int)s.PreferredPlayer;
+            preferred = Theme.Combo(); preferred.Items.AddRange(new object[] { "自动选择正在播放的播放器", "优先 QQ 音乐", "优先网易云音乐", "优先波点音乐" }); preferred.SelectedIndex = (int)s.PreferredPlayer;
             preferred.SelectedIndexChanged += delegate { if (!updating) { s.PreferredPlayer = (MusicPlayer)preferred.SelectedIndex; Apply(false); } }; AddSetting(players, "播放器选择", preferred, "多个播放器同时播放时按优先级选择。");
             page.Controls.Add(players);
             qqSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.QQEnabled = qqSwitch.Checked; Apply(false); } };
             neteaseSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.NetEaseEnabled = neteaseSwitch.Checked; Apply(false); } };
+            bodianSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.BodianEnabled = bodianSwitch.Checked; Apply(false); } };
             var bar = new FlowLayoutPanel { Height = 45, WrapContents = false, Margin = new Padding(0, 0, 0, 12) };
             previewButton = Theme.Button("预览效果", false); previewButton.Width = 138; previewButton.Click += delegate { positionPreview = false; controller.Settings.PreviewEnabled = !controller.Settings.PreviewEnabled; Apply(false); };
             var settings = Theme.Button("歌词外观", true); settings.Width = 138; settings.Click += delegate { SelectPage(SettingsPage.Appearance); };
             var refresh = Theme.Button("重新获取歌词", false); refresh.Width = 138; refresh.Click += delegate { controller.Reload(); };
             dragButton = Theme.Button("解锁并拖动歌词", false); dragButton.Width = 148; dragButton.Click += delegate { TogglePositionLock(); };
             bar.Controls.Add(settings); bar.Controls.Add(previewButton); bar.Controls.Add(refresh); bar.Controls.Add(dragButton); page.Controls.Add(bar);
-            var positionBar = new FlowLayoutPanel { Height = 42, WrapContents = false, Margin = new Padding(0, 0, 0, 10) };
+            var positionBar = new FlowLayoutPanel { Height = 36, WrapContents = false, Margin = new Padding(0, 0, 0, 4) };
             var left = Theme.Button("← 左移", false); left.Width = 90; left.Height = 34; left.Click += delegate { MoveHorizontally(-20); };
             var right = Theme.Button("右移 →", false); right.Width = 90; right.Height = 34; right.Click += delegate { MoveHorizontally(20); };
             var moveHint = Theme.Label("左右按钮可直接调整；解锁后也可按住歌词拖动。", 9, Theme.Muted); moveHint.Width = 450; moveHint.Height = 34;
             positionBar.Controls.Add(left); positionBar.Controls.Add(right); positionBar.Controls.Add(moveHint); page.Controls.Add(positionBar);
-            connectionHint = Theme.Label("等待连接", 9, Theme.Muted); connectionHint.Height = 68; connectionHint.TextAlign = ContentAlignment.TopLeft; connectionHint.Margin = new Padding(0); page.Controls.Add(connectionHint);
+            connectionHint = Theme.Label("等待连接", 9, Theme.Muted); connectionHint.Height = 42; connectionHint.TextAlign = ContentAlignment.TopLeft; connectionHint.Margin = new Padding(0); page.Controls.Add(connectionHint);
         }
         private Panel PluginCard(MusicPlayer player, out CheckBox toggle, out Label status)
         {
-            var card = Theme.Card(); card.Width = 360;
-            Color color = player == MusicPlayer.QQMusic ? Theme.Accent : Color.FromArgb(252, 102, 109);
-            var logo = Theme.Label(player == MusicPlayer.QQMusic ? "Q" : "云", 18, color); logo.TextAlign = ContentAlignment.MiddleCenter; logo.BackColor = Theme.Input; logo.SetBounds(18, 18, 42, 42); logo.Font = Theme.Font(18, FontStyle.Bold); card.Controls.Add(logo);
-            var name = Theme.Label(MusicSnapshot.PlayerName(player), 13, Theme.Text); name.SetBounds(72, 16, 240, 31); name.Font = Theme.Font(13, FontStyle.Bold); name.AutoEllipsis = true; name.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(name);
-            status = Theme.Label("●  检测中", 9, Theme.Muted); status.SetBounds(72, 49, 240, 25); status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(status);
-            toggle = Theme.Check("启用插件", player == MusicPlayer.QQMusic ? controller.Settings.QQEnabled : controller.Settings.NetEaseEnabled); toggle.Location = new Point(20, 101); card.Controls.Add(toggle);
-            var open = Theme.Button(player == MusicPlayer.NetEase ? "启动网易云接入" : "打开播放器", false); open.SetBounds(180, 95, 125, 34); open.Anchor = AnchorStyles.Top | AnchorStyles.Right; open.Click += delegate { LaunchPlayer(player); }; card.Controls.Add(open);
+            var card = Theme.Card(); card.Width = 300; card.Dock = DockStyle.Fill; card.Margin = new Padding(player == MusicPlayer.QQMusic ? 0 : 5, 0, player == MusicPlayer.Bodian ? 0 : 5, 0);
+            var name = Theme.Label(MusicSnapshot.PlayerName(player), 13, Theme.Text); name.SetBounds(14, 10, 148, 30); name.Font = Theme.Font(13, FontStyle.Bold); card.Controls.Add(name);
+            status = Theme.Label("检测中", 9, Theme.Muted); status.AutoEllipsis = true; status.SetBounds(14, 42, 272, 24); status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(status);
+            bool enabled = player == MusicPlayer.QQMusic ? controller.Settings.QQEnabled : player == MusicPlayer.NetEase ? controller.Settings.NetEaseEnabled : controller.Settings.BodianEnabled;
+            toggle = Theme.Check("启用插件", enabled); toggle.Location = new Point(14, 74); card.Controls.Add(toggle);
+            var open = Theme.Button(player == MusicPlayer.NetEase ? "启动网易云接入" : "打开播放器", false); open.SetBounds(14, 113, 272, 32); open.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; open.Click += delegate { LaunchPlayer(player); }; card.Controls.Add(open);
             if (player == MusicPlayer.NetEase) neteaseLaunchButton = open;
             return card;
         }
@@ -547,7 +600,7 @@ namespace MusicBar
         }
         private TableLayoutPanel SettingsGrid(string title)
         {
-            var grid = new GroupedSettingsTable { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowOnly, Width = 750, ColumnCount = 3, RowCount = 1, BackColor = Theme.Surface, Padding = new Padding(18, 10, 18, 12), Margin = new Padding(0, 0, 0, 14) };
+            var grid = new GroupedSettingsTable { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowOnly, Width = 750, ColumnCount = 3, RowCount = 1, Padding = new Padding(18, 10, 18, 12), Margin = new Padding(0, 0, 0, 14) };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124)); grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 282)); grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var heading = Theme.Label(title, 12, Theme.Text); heading.Font = Theme.Font(12, FontStyle.Bold); heading.Height = 38; heading.Dock = DockStyle.Fill; grid.Controls.Add(heading, 0, 0); grid.SetColumnSpan(heading, 3);
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42)); return grid;
@@ -590,10 +643,10 @@ namespace MusicBar
             var page = Page("歌词管理", "歌词不匹配时可手动选择或导入本地 LRC。选择结果会绑定当前歌曲。");
             var s = controller.Settings;
             onlineSwitch = Theme.Check("自动获取在线歌词", s.OnlineLyrics); onlineSwitch.CheckedChanged += delegate { if (!updating) { s.OnlineLyrics = onlineSwitch.Checked; if (!s.OnlineLyrics && searchRequest != null) searchRequest.Cancel(); Apply(true); } };
-            var sources = SettingsGrid("歌词来源"); AddSetting(sources, "在线匹配", onlineSwitch, "关闭后仍可使用本地歌词和缓存。"); page.Controls.Add(sources);
+            var sources = SettingsGrid("歌词来源"); AddSetting(sources, "在线匹配", onlineSwitch, "按曲目信息向歌词源查询。波点支持网易云、LRCLIB 和 QQ 音乐。"); page.Controls.Add(sources);
             var search = new TableLayoutPanel { Height = 46, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 10, 0, 8) };
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128)); search.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
-            lyricSource = Theme.Combo(); lyricSource.Items.AddRange(new object[] { "QQ 音乐", "网易云音乐" }); lyricSource.SelectedIndex = 0; lyricSource.Dock = DockStyle.Fill;
+            lyricSource = Theme.Combo(); lyricSource.Items.AddRange(new object[] { "QQ 音乐", "网易云音乐", "LRCLIB" }); lyricSource.SelectedIndex = 0; lyricSource.Dock = DockStyle.Fill;
             query = new TextBox { Font = Theme.Font(11, FontStyle.Regular), BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Dock = DockStyle.Fill, Margin = new Padding(10, 0, 10, 0) };
             query.KeyDown += async delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await SearchLyrics(); } };
             searchButton = Theme.Button("搜索歌词", true); searchButton.Dock = DockStyle.Top; searchButton.Click += async delegate { await SearchLyrics(); };
@@ -682,7 +735,7 @@ namespace MusicBar
             }; page.Controls.Add(source);
         }
         private void RefreshTheme(DateTime localTime)
-        { Theme.SetDaylight(controller.Settings.UseDaylightAt(localTime)); }
+        { Theme.SetAppearance(controller.Settings.UseDaylightAt(localTime), controller.Settings.InterfaceStyle == "glass"); }
 
         private ComboBox ThemePicker()
         {
@@ -701,16 +754,31 @@ namespace MusicBar
             };
             return picker;
         }
+        private ComboBox StylePicker()
+        {
+            var picker = Theme.Combo();
+            picker.Width = 175;
+            picker.Items.AddRange(new object[] { "原版", "iOS 玻璃" });
+            picker.SelectedIndex = controller.Settings.InterfaceStyle == "classic" ? 0 : 1;
+            picker.SelectedIndexChanged += delegate
+            {
+                controller.Settings.InterfaceStyle = picker.SelectedIndex == 0 ? "classic" : "glass";
+                RefreshTheme(DateTime.Now);
+                if (!controller.Store.Save(controller.Settings)) footerStatus.Text = controller.Store.LastError;
+            };
+            return picker;
+        }
         private void BuildGeneral()
         {
             var page = Page("常规设置", "选择界面主题、启动方式和后台行为。");
             var appearance = SettingsGrid("界面外观");
-            AddSetting(appearance, "界面主题", ThemePicker(), "自动：本地时间 07:00 切换白天，19:00 切换夜晚。不改变歌词配色。");
+            AddSetting(appearance, "界面样式", StylePicker(), "切换原版或 iOS 玻璃。");
+            AddSetting(appearance, "昼夜模式", ThemePicker(), "自动模式在本地时间 07:00 切到白天，19:00 切到夜晚。");
             page.Controls.Add(appearance);
-            var card = Theme.Card(); card.Height = 180; card.Margin = new Padding(0, 12, 0, 18);
+            var card = Theme.Card(); card.Height = 154; card.Margin = new Padding(0, 4, 0, 14);
             var title = Theme.Label("启动与后台运行", 13, Theme.Text); title.Font = Theme.Font(13, FontStyle.Bold); title.SetBounds(24, 18, 520, 30); card.Controls.Add(title);
             startupSwitch = Theme.Check("登录 Windows 时自动启动 MusicBar", StartupRegistration.IsEnabled(Application.ExecutablePath)); startupSwitch.Location = new Point(24, 62); card.Controls.Add(startupSwitch);
-            startupHint = Theme.Label("登录后静默运行在托盘，播放音乐时显示歌词。", 9, Theme.Muted); startupHint.SetBounds(24, 108, 730, 46); startupHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(startupHint);
+            startupHint = Theme.Label("登录后静默运行在托盘，播放音乐时显示歌词。", 9, Theme.Muted); startupHint.SetBounds(24, 101, 730, 38); startupHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(startupHint);
             startupSwitch.CheckedChanged += delegate
             {
                 if (updating) return;
@@ -737,18 +805,20 @@ namespace MusicBar
             var resetHotkey = Theme.Button("恢复默认", false); resetHotkey.SetBounds(443, 109, 110, 36); access.Controls.Add(resetHotkey);
             hotkeyHint = Theme.Label("", 9, Theme.Muted); hotkeyHint.SetBounds(24, 160, 700, 48); access.Controls.Add(hotkeyHint);
             int pendingKey = controller.Settings.EffectiveHotkeyKey, pendingModifiers = controller.Settings.EffectiveHotkeyModifiers;
-            bool recordingHotkey = false;
             Action startRecording = delegate
             {
-                recordingHotkey = true; saveHotkey.Enabled = false; appHotkey.Dispose();
+                recordingHotkey = true; saveHotkey.Enabled = false; appHotkey.Unregister();
                 hotkeyInput.Text = "请按下快捷键…";
                 hotkeyHint.Text = "可直接按 F1、F2 等功能键，或按 Ctrl / Alt 加其他键。\n录入后点击「保存快捷键」，Esc 取消。";
             };
-            hotkeyInput.Enter += delegate { if (!updating) startRecording(); };
             hotkeyInput.Click += delegate { if (!recordingHotkey) startRecording(); };
             hotkeyInput.KeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if (!recordingHotkey) return;
+                if (!recordingHotkey)
+                {
+                    if (e.KeyCode == Keys.Space && e.Modifiers == Keys.None) { e.SuppressKeyPress = true; startRecording(); }
+                    return;
+                }
                 e.SuppressKeyPress = true;
                 if (e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.Menu) return;
                 if (e.KeyCode == Keys.Escape && e.Modifiers == Keys.None)
@@ -932,7 +1002,7 @@ namespace MusicBar
             if (searchRequest != null) { searchRequest.Cancel(); searchRequest.Dispose(); }
             var request = new CancellationTokenSource(); searchRequest = request;
             lyricStatusRequest = request;
-            MusicPlayer player = lyricSource.SelectedIndex == 0 ? MusicPlayer.QQMusic : MusicPlayer.NetEase;
+            MusicPlayer player = lyricSource.SelectedIndex == 0 ? MusicPlayer.QQMusic : lyricSource.SelectedIndex == 1 ? MusicPlayer.NetEase : MusicPlayer.LrcLib;
             DiagnosticsLog.Write("手动搜索", "播放器=" + MusicSnapshot.PlayerName(player) + " 当前歌曲=" + controller.Snapshot.Title + " 查询字符数=" + text.Length);
             resultsTrackKey = controller.Snapshot.TrackKey;
             results.Items.Clear(); fetchButton.Enabled = false; searchButton.Enabled = false; lyricStatus.Text = "正在搜索歌词…";
@@ -1004,9 +1074,10 @@ namespace MusicBar
             {
                 positionPreview = false; s.PreviewEnabled = false; controller.Store.Save(s);
             }
-            headerStatus.Text = s.PreviewEnabled ? "●  正在预览任务栏效果" : snapshot.HasTrack ? "●  " + MusicSnapshot.PlayerName(snapshot.Player) + (snapshot.IsPlaying ? " · 播放中" : " · 已暂停") : "●  等待播放器";
+            headerStatus.Text = s.PreviewEnabled ? "●  正在预览任务栏效果" : snapshot.HasTrack ? "●  " + MusicSnapshot.PlayerName(snapshot.Player) + (snapshot.IsPlaying ? " · 播放中" : " · 已暂停") : "○  播放器待连接";
+            headerStatus.ForeColor = snapshot.HasTrack || s.PreviewEnabled ? Theme.Accent : Theme.Muted;
             songTitle.Text = snapshot.HasTrack ? snapshot.Title : "等待播放歌曲";
-            songArtist.Text = snapshot.HasTrack ? snapshot.Artist + "  ·  " + MusicSnapshot.PlayerName(snapshot.Player) : "打开 QQ 音乐或网易云音乐，并播放一首歌";
+            songArtist.Text = snapshot.HasTrack ? snapshot.Artist + "  ·  " + MusicSnapshot.PlayerName(snapshot.Player) : "打开下方任一播放器，播放一首歌";
             if (controller.IsSongInfo && controller.Document != null && controller.Document.HasTimedLyrics)
                 liveLine.Text = snapshot.HasTimeline || controller.ManualMode ? "歌词已连接，等待第一句…" : "歌词已连接，等待播放器进度";
             else if (controller.Document != null && !controller.Document.HasTimedLyrics && string.IsNullOrWhiteSpace(controller.Document.PlainText)) liveLine.Text = controller.Document.Source + "，当前显示歌名";
@@ -1023,6 +1094,8 @@ namespace MusicBar
                 ? snapshot.HasTimeline ? "●  已连接真实播放进度" : "●  缺少播放进度，请修复接入" : controller.NetEaseRunning ? "●  已运行，请启动网易云接入" : "●  等待播放器启动";
             qqStatus.ForeColor = snapshot.Player == MusicPlayer.QQMusic && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
             neteaseStatus.ForeColor = snapshot.Player == MusicPlayer.NetEase && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
+            bodianStatus.Text = !s.BodianEnabled ? "插件已关闭" : snapshot.Player == MusicPlayer.Bodian && snapshot.HasTrack ? snapshot.HasTimeline ? "●  已连接播放进度" : "已连接歌名，等待进度" : controller.BodianRunning ? "等待播放栏信息" : "等待播放器启动";
+            bodianStatus.ForeColor = snapshot.Player == MusicPlayer.Bodian && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
             previewButton.Text = s.PreviewEnabled ? "结束任务栏预览" : "预览任务栏效果";
             dragButton.Text = s.ClickThrough ? "解锁并拖动歌词" : "锁定歌词位置";
             string translationLrc = controller.Document == null ? "" : controller.Document.Translation ?? "";
@@ -1152,9 +1225,22 @@ namespace MusicBar
                 catch (Exception ex) { ShowError("网易云接入修复失败", ex.Message); }
                 return;
             }
-            string exe = player == MusicPlayer.QQMusic ? "QQMusic.exe" : "cloudmusic.exe";
-            string folder = player == MusicPlayer.QQMusic ? "Tencent\\QQMusic" : "NetEase\\CloudMusic";
+            string exe = player == MusicPlayer.QQMusic ? "QQMusic.exe" : player == MusicPlayer.NetEase ? "cloudmusic.exe" : "bodian_pc.exe";
+            string folder = player == MusicPlayer.QQMusic ? "Tencent\\QQMusic" : player == MusicPlayer.NetEase ? "NetEase\\CloudMusic" : "bodian";
             var candidates = new List<string>();
+            if (player == MusicPlayer.Bodian)
+            {
+                const string uninstall = @"\Microsoft\Windows\CurrentVersion\Uninstall\BoDian";
+                foreach (string root in new[] { @"HKEY_CURRENT_USER\Software", @"HKEY_LOCAL_MACHINE\Software", @"HKEY_LOCAL_MACHINE\Software\WOW6432Node" })
+                {
+                    string icon = Microsoft.Win32.Registry.GetValue(root + uninstall, "DisplayIcon", null) as string;
+                    if (!string.IsNullOrWhiteSpace(icon))
+                    {
+                        string path = icon.Split(',')[0].Trim().Trim('"');
+                        if (string.Equals(Path.GetFileName(path), exe, StringComparison.OrdinalIgnoreCase)) candidates.Add(path);
+                    }
+                }
+            }
             if (player == MusicPlayer.NetEase)
             {
                 try { candidates.Add(File.ReadAllText(Path.Combine(controller.Store.DataDirectory, "netease-player-path.txt")).Trim()); } catch { }
@@ -1162,14 +1248,10 @@ namespace MusicBar
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), folder, exe));
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), folder, exe));
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), folder, exe));
-            foreach (string name in new[] { "QQMusic", "cloudmusic" })
+            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
             {
-                if (name != Path.GetFileNameWithoutExtension(exe)) continue;
-                foreach (var process in Process.GetProcessesByName(name))
-                {
-                    try { candidates.Insert(0, process.MainModule.FileName); } catch { }
-                    finally { process.Dispose(); }
-                }
+                try { candidates.Insert(0, process.MainModule.FileName); } catch { }
+                finally { process.Dispose(); }
             }
             foreach (string candidate in candidates)
             {
@@ -1246,11 +1328,11 @@ namespace MusicBar
         private void ShowError(string title, string message) { MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Information); }
         private void ApplyApplicationIconVisibility()
         {
-            tray.Visible = !exiting && !controller.Settings.HideTaskbarIcon;
+            tray.Visible = !exiting && (!controller.Settings.HideTaskbarIcon ||
+                (controller.Settings.EnableHotkey && !recordingHotkey && !appHotkey.Registered));
         }
         private void HideSettingsWindow()
         {
-            // Invisible forms have no taskbar button. Do not recreate the hotkey HWND on hide.
             Hide();
             ApplyApplicationIconVisibility();
         }
@@ -1260,26 +1342,25 @@ namespace MusicBar
             pendingTrayStartup = false;
             RefreshTheme(DateTime.Now);
             ApplyApplicationIconVisibility();
-            // The activation request can arrive while another application owns the foreground
-            // window (for example when a second MusicBar shortcut is launched).  Show/Activate
-            // alone may leave this form behind that window, making the first key press appear
-            // ineffective.  Restore and explicitly raise the existing handle in one UI turn.
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (!ShowInTaskbar) ShowInTaskbar = true;
             if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (!IsHandleCreated) return;
-            if (WindowState != FormWindowState.Maximized) ShowWindow(Handle, SwRestore);
-            BringWindowToTop(Handle);
-            Activate();
-            SetForegroundWindow(Handle);
+            IntPtr target = Handle;
+            if (!IsWindowEnabled(target))
+            {
+                IntPtr popup = GetLastActivePopup(target);
+                if (popup != target && IsWindowVisible(popup)) target = popup;
+            }
+            // Windows can deny foreground activation from a background app. Raise the window
+            // in the normal z-order even then, while leaving it free to go behind other apps.
+            const uint noMoveOrResize = 0x0001 | 0x0002 | 0x0010;
+            SetWindowPos(target, new IntPtr(-1), 0, 0, 0, 0, noMoveOrResize);
+            SetForegroundWindow(target);
+            SetWindowPos(target, new IntPtr(-2), 0, 0, 0, 0, noMoveOrResize);
         }
         private void ToggleWindow()
         {
-            if (authorDialog != null && !authorDialog.IsDisposed) { RestoreWindow(); authorDialog.Activate(); return; }
-            // A visible settings window may simply be behind the music player or another app.
-            // Treat the first global-hotkey press as an activation in that case; otherwise the
-            // old visibility-only test hid it first and users had to press the shortcut again.
-            bool foreground = IsHandleCreated && GetForegroundWindow() == Handle;
+            bool foreground = IsHandleCreated && IsWindowEnabled(Handle) && GetForegroundWindow() == Handle;
             if (Visible && WindowState != FormWindowState.Minimized && foreground) { HideSettingsWindow(); }
             else RestoreWindow();
         }

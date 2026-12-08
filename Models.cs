@@ -6,7 +6,9 @@ using System.Runtime.Serialization;
 
 namespace MusicBar
 {
-    public enum MusicPlayer { None, QQMusic, NetEase }
+    // Existing lyric providers and players share these serialized identities.
+    // LrcLib identifies a lyric source only.
+    public enum MusicPlayer { None, QQMusic, NetEase, Bodian, LrcLib }
 
     public sealed class MusicSnapshot
     {
@@ -15,6 +17,7 @@ namespace MusicBar
         public string Artist = "";
         public string Album = "";
         public string PlatformTrackId = "";
+        internal LyricDocument BodianLyrics { get; set; }
         public double PositionSeconds;
         public double DurationSeconds;
         public bool IsPlaying;
@@ -40,17 +43,18 @@ namespace MusicBar
         internal MusicSnapshot Copy() { return (MusicSnapshot)MemberwiseClone(); }
         public double CurrentPosition
         {
-            get
-            {
-                double elapsed = IsPlaying && HasTimeline && InterpolateTimeline ? Math.Max(0, (DateTime.UtcNow - TimestampUtc).TotalSeconds) : 0;
-                elapsed = Math.Min(elapsed, Math.Max(0, MaximumInterpolationSeconds));
-                double position = Math.Max(0, PositionSeconds + elapsed * PlaybackRate);
-                return DurationSeconds > 0 ? Math.Min(DurationSeconds, position) : position;
-            }
+            get { return PositionAt(DateTime.UtcNow); }
+        }
+        internal double PositionAt(DateTime now)
+        {
+            double elapsed = IsPlaying && HasTimeline && InterpolateTimeline ? Math.Max(0, (now - TimestampUtc).TotalSeconds) : 0;
+            elapsed = Math.Min(elapsed, Math.Max(0, MaximumInterpolationSeconds));
+            double position = Math.Max(0, PositionSeconds + elapsed * PlaybackRate);
+            return DurationSeconds > 0 ? Math.Min(DurationSeconds, position) : position;
         }
         public static string PlayerName(MusicPlayer player)
         {
-            return player == MusicPlayer.QQMusic ? "QQ 音乐" : player == MusicPlayer.NetEase ? "网易云音乐" : "未连接";
+            return player == MusicPlayer.QQMusic ? "QQ 音乐" : player == MusicPlayer.NetEase ? "网易云音乐" : player == MusicPlayer.Bodian ? "波点音乐" : player == MusicPlayer.LrcLib ? "LRCLIB" : "未连接";
         }
     }
 
@@ -196,6 +200,7 @@ namespace MusicBar
     {
         [DataMember] public bool QQEnabled = true;
         [DataMember] public bool NetEaseEnabled = true;
+        [DataMember] public bool BodianEnabled = true;
         [DataMember] public bool OverlayEnabled = true;
         [DataMember] public bool OnlineLyrics = true;
         [DataMember] public bool AutoCheckUpdates = true;
@@ -223,6 +228,7 @@ namespace MusicBar
         [DataMember] public string TranslationColor = "#AAB8C8";
         [DataMember] public string TranslationActiveColor = "#EAF2FA";
         [DataMember] public string InterfaceMode = "auto";
+        [DataMember] public string InterfaceStyle = "glass";
         public const int DayStartHour = 7, NightStartHour = 19;
         public bool UseDaylightAt(DateTime localTime)
         {
@@ -258,7 +264,9 @@ namespace MusicBar
         [OnDeserializing]
         private void InitializeNewSettings(StreamingContext context)
         {
+            BodianEnabled = true;
             InterfaceMode = "dark"; // Preserve the look of installations that predate this setting.
+            InterfaceStyle = "glass";
             // Older portable settings must get the new display defaults as well.
             ShowTranslation = true;
             LongLineScroll = true;
@@ -299,7 +307,7 @@ namespace MusicBar
             if (double.IsNaN(InstrumentalHoldSeconds) || double.IsInfinity(InstrumentalHoldSeconds)) InstrumentalHoldSeconds = 10;
             InstrumentalHoldSeconds = Math.Max(3, Math.Min(20, InstrumentalHoldSeconds));
             MonitorIndex = Math.Max(0, Math.Min(20, MonitorIndex));
-            if (!Enum.IsDefined(typeof(MusicPlayer), PreferredPlayer)) PreferredPlayer = MusicPlayer.None;
+            if (!Enum.IsDefined(typeof(MusicPlayer), PreferredPlayer) || PreferredPlayer == MusicPlayer.LrcLib) PreferredPlayer = MusicPlayer.None;
             if (Alignment != "left" && Alignment != "center" && Alignment != "right") Alignment = "left";
             if (string.IsNullOrWhiteSpace(FontFamily)) FontFamily = "Microsoft YaHei UI";
             if (string.IsNullOrWhiteSpace(TranslationFontFamily)) TranslationFontFamily = "";
@@ -308,6 +316,7 @@ namespace MusicBar
             if (!ValidColor(TranslationColor)) TranslationColor = TextColor;
             if (!ValidColor(TranslationActiveColor)) TranslationActiveColor = ActiveColor;
             if (InterfaceMode != "light" && InterfaceMode != "dark" && InterfaceMode != "auto") InterfaceMode = "auto";
+            if (InterfaceStyle != "classic" && InterfaceStyle != "glass") InterfaceStyle = "glass";
             if (ColorMode != "gradient") ColorMode = "solid";
             if (!ValidColor(GradientEndColor)) GradientEndColor = "#C4A5FF";
             if (!ValidColor(TranslationGradientEndColor)) TranslationGradientEndColor = "#FFB8D9";
