@@ -157,28 +157,57 @@ namespace MusicBar
         internal static void ReadMetadata<T>(IEnumerable<T> bar, Func<T,int> roleOf, Func<T,string> nameOf,
             Func<T,List<T>> childrenOf, out string title, out string artist)
         {
-            title = "";
             var links = new List<string>();
-            var roots = new List<T>(bar);
-            var pendingNodes = new Stack<T>();
-            for (int i = roots.Count - 1; i >= 0; i--) pendingNodes.Push(roots[i]);
-            for (int visited = 0; pendingNodes.Count > 0 && visited < 192; visited++)
+            int remaining = 192;
+            title = ReadMetadataGroup(bar, roleOf, nameOf, childrenOf, links, ref remaining, 0);
+            var artists = new List<string>();
+            foreach (string link in links)
+                if (!artists.Contains(link)) artists.Add(link);
+            artist = string.Join(" / ", artists.ToArray());
+        }
+
+        private static string ReadMetadataGroup<T>(IEnumerable<T> group, Func<T,int> roleOf, Func<T,string> nameOf,
+            Func<T,List<T>> childrenOf, List<string> links, ref int remaining, int depth)
+        {
+            string firstLabel = "", firstTitle = "";
+            int linksBefore = links.Count;
+            foreach (var node in group)
             {
-                var node = pendingNodes.Pop();
+                if (remaining <= 0) break;
+                remaining--;
                 int role = roleOf(node);
+                string label = "";
                 if (role == 41 || role == 30)
                 {
-                    string name = (nameOf(node) ?? "").Replace("\u200B", "").Trim();
-                    if (role == 41 && title.Length == 0) title = name;
-                    if (role == 30 && name.Length != 0 && !links.Contains(name)) links.Add(name);
+                    label = (nameOf(node) ?? "").Replace("\u200B", "").Trim();
+                    if (role == 30)
+                    {
+                        if (label.Length != 0) links.Add(label);
+                        continue;
+                    }
                 }
-                else if (role == 20 || role == 16 || role == 10)
+                else if (depth < 24 && (role == 20 || role == 16 || role == 10))
                 {
-                    var children = childrenOf(node);
-                    for (int i = children.Count - 1; i >= 0; i--) pendingNodes.Push(children[i]);
+                    label = ReadMetadataGroup(childrenOf(node), roleOf, nameOf, childrenOf, links, ref remaining, depth + 1);
                 }
+                if (firstLabel.Length == 0) firstLabel = label;
+                if (firstTitle.Length == 0 && (role != 41 || !IsArtistSeparator(label))) firstTitle = label;
             }
-            artist = string.Join(" / ", links.ToArray());
+            // On the lyric page the artist group can come before the title and
+            // expose its ampersand as the same text role as the title.
+            return depth > 0 && links.Count > linksBefore ? firstTitle : firstLabel;
+        }
+
+        private static bool IsArtistSeparator(string text)
+        {
+            switch (text)
+            {
+                case "&": case "＆": case "/": case "／": case "、": case "・":
+                case "·": case "•": case ",": case "，": case "+": case "＋":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static bool SameTimeline(MusicSnapshot snap, MusicSnapshot previous)

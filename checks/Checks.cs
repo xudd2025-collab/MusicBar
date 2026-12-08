@@ -485,6 +485,20 @@ namespace MusicBar
                 var text = new TransportNode(41, title);
                 var a = new TransportNode(30, "歌手 A");
                 var b = new TransportNode(30, "Artist B");
+                foreach (string separator in new[] { " & ", "／", "、", "・" })
+                {
+                    var byline = new TransportNode(20, "", a, new TransportNode(41, separator), b);
+                    var caption = new TransportNode(20, "", new TransportNode(20, "", text, text));
+                    string observed, artist;
+                    BodianReader.ReadMetadata(new[] { byline, caption }, n => n.Role, n => n.Text, n => n.Children, out observed, out artist);
+                    Check(observed == title && artist == "歌手 A / Artist B",
+                        "An artist group before the title cannot supply an artist separator as the song name.");
+                    BodianReader.ReadMetadata(new[] { new TransportNode(20, "", byline, caption) },
+                        n => n.Role, n => n.Text, n => n.Children, out observed, out artist);
+                    Check(observed == title && artist == "歌手 A / Artist B", "A shared metadata wrapper preserves the title and both artists.");
+                    BodianReader.ReadMetadata(new[] { byline }, n => n.Role, n => n.Text, n => n.Children, out observed, out artist);
+                    Check(observed == "", "A missing lyric-page title never starts a search for an artist separator.");
+                }
                 foreach (bool scrolling in new[] { false, true })
                 {
                     var caption = scrolling ? new TransportNode(20, "", new TransportNode(20, "", new TransportNode(20, "", text, text))) : text;
@@ -516,6 +530,11 @@ namespace MusicBar
                     }
                 }
             }
+            string symbolicTitle, symbolicArtist;
+            BodianReader.ReadMetadata(new[] { new TransportNode(20, "", new TransportNode(41, "&")),
+                new TransportNode(20, "", new TransportNode(30, "Artist A"), new TransportNode(41, "&"), new TransportNode(30, "Artist B")) },
+                n => n.Role, n => n.Text, n => n.Children, out symbolicTitle, out symbolicArtist);
+            Check(symbolicTitle == "&" && symbolicArtist == "Artist A / Artist B", "Punctuation alone can still be a real song title in its own label.");
         }
 
         private static void BodianSyncChecks()
