@@ -110,11 +110,18 @@ if ($LocalSigned) {
         }
         [IO.Directory]::Delete($launcherBuild)
     }
+    # Existing updaters require the Setup filename. Keep the certificate-first
+    # launcher for updates separate from the inner Inno Setup executable.
+    $updatePath = Join-Path $distPath 'update'
+    New-Item -ItemType Directory -Path $updatePath -Force | Out-Null
+    $updateInstallerPath = Join-Path $updatePath $installerName
+    Copy-Item -LiteralPath $launcherPath -Destination $updateInstallerPath -Force
     $checksums = foreach ($asset in @($installerPath,$portablePath,$certificatePath,$launcherPath)) { '{0}  {1}' -f (Get-FileHash -LiteralPath $asset).Hash, (Split-Path -Leaf $asset) }
     $checksums | Set-Content -LiteralPath (Join-Path $distPath 'SHA256SUMS.txt') -Encoding ascii
     Write-Output "Local installer: $installerPath"
     Write-Output "Local portable: $portablePath"
     Write-Output "Certificate-first launcher: $launcherPath"
+    Write-Output "Certificate-first updater: $updateInstallerPath"
     return
 }
 if ($Signed) { Assert-MusicBarSignature $installerPath $env:SIGNING_PUBLISHER }

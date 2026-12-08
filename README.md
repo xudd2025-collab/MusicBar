@@ -23,7 +23,7 @@ MusicBar 把同步歌词显示在 Windows 任务栏。支持 **QQ 音乐、网�
 | `MusicBar-Local.cer` | 公开签名证书，供手动安装或核对签名。 |
 | `Source code` | 开发者使用的源码，不是安装包。 |
 
-自签名版请从 GitHub 手动下载。Windows SmartScreen 首次运行时仍可能提示。
+旧版也可在「软件更新」中检查并安装 v1.0.33。软件内更新会打开同样的证书确认流程。Windows SmartScreen 首次运行时仍可能提示。
 
 ## 装好后，怎么显示歌词？
 

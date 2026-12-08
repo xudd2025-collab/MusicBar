@@ -1,15 +1,15 @@
 {
-  "version": "1.0.29",
-  "notes": "- **白天、夜晚和自动主题**：在「歌词外观」或「常规设置」中切换。自动模式按电脑本地时间 07:00 切到白天、19:00 切到夜晚；不更改歌词配色。\n- **设置重新分组**：把播放、歌词和应用设置按用途分开，独立放置歌词外观与位置行为；升级保留已有设置。\n- **任务栏歌词避让**：考虑天气控件、通知区域和屏幕缩放；无法取得控件信息时保留安全间距。\n- **快捷键修复**：用 F1 等已绑定的快捷键唤出窗口时恢复任务栏按钮；收起窗口后仍尊重后台图标隐藏偏好。\n- **新版使用说明**：项目首页提供安装包与便携包的区别、任务栏实拍和设置图解。\n- **发布说明**：本次安装包和便携版主程序未做 Windows 代码签名，系统可能显示「未知发行者」。请从本仓库 Releases 下载，亦可用发行页的 `SHA256SUMS.txt` 核对文件。\n\n**从 v1.0.27 升级**：一般使用 `MusicBar-Setup-1.0.29.exe`；不安装可选 `MusicBar-Portable-1.0.29.zip`。请保留程序旁的 `data/`，其中有设置和歌词缓存。",
-  "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.29",
+  "version": "1.0.33",
+  "notes": "支持波点音乐和 iOS 玻璃主题。修复 F1 唤出设置、后台歌词卡住及原文与译文不同步。首次使用时请按 Windows 提示确认 MusicBar 证书，随后会自动打开安装向导。",
+  "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.33",
   "installer": {
-    "name": "MusicBar-Setup-1.0.29.exe",
-    "sha256": "181f8b3e8cc628320ab6ff18b68c142024b42abfadbfa20563c4214cf206ecd3",
+    "name": "MusicBar-Setup-1.0.33.exe",
+    "sha256": "084257b76990669c7c6e7bad130f9febb0449a423093e6bec4ddc0356ef50f9f",
     "urls": [
-      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.29/MusicBar-Setup-1.0.29.exe",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.29/MusicBar-Setup-1.0.29.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.29/MusicBar-Setup-1.0.29.exe",
-      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.29/MusicBar-Setup-1.0.29.exe"
+      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.33/MusicBar-Setup-1.0.33.exe",
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.33/MusicBar-Setup-1.0.33.exe",
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/MusicBar-Setup-1.0.33.exe",
+      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/MusicBar-Setup-1.0.33.exe"
     ]
   }
 }

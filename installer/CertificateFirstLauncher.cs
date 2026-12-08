@@ -13,10 +13,11 @@ using Microsoft.Win32.SafeHandles;
 internal static class CertificateFirstLauncher
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
+            string installerArguments = GetInstallerArguments(args);
             using (var certificate = ReadCertificate())
             {
                 if (!IsTrusted(certificate))
@@ -25,7 +26,7 @@ internal static class CertificateFirstLauncher
                     if (!IsTrusted(certificate))
                         return 1;
                 }
-                OpenInstaller(certificate);
+                OpenInstaller(certificate, installerArguments);
             }
             return 0;
         }
@@ -34,6 +35,27 @@ internal static class CertificateFirstLauncher
             MessageBox.Show(error.Message, "MusicBar 安装", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    private static string GetInstallerArguments(string[] args)
+    {
+        if (args.Length == 0)
+            return "";
+
+        // Older MusicBar updaters pass the current installation directory as /DIR.
+        const string directorySwitch = "/DIR=";
+        if (args.Length != 1 || !args[0].StartsWith(directorySwitch, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("安装启动器只接受 /DIR 参数。");
+
+        string directory = args[0].Substring(directorySwitch.Length);
+        string root = Path.GetPathRoot(directory);
+        if (String.IsNullOrEmpty(root) || root.Length < 3 || !Directory.Exists(directory))
+            throw new ArgumentException("找不到当前 MusicBar 安装目录。");
+
+        directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (directory.EndsWith(":", StringComparison.Ordinal))
+            directory += "\\.";
+        return directorySwitch + "\"" + directory + "\"";
     }
 
     private static Stream OpenResource(string name)
@@ -84,7 +106,7 @@ internal static class CertificateFirstLauncher
         GC.KeepAlive(certificate);
     }
 
-    private static void OpenInstaller(X509Certificate2 certificate)
+    private static void OpenInstaller(X509Certificate2 certificate, string arguments)
     {
         string folder = Path.Combine(Path.GetTempPath(), "MusicBar-Setup-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -99,7 +121,7 @@ internal static class CertificateFirstLauncher
             using (var input = new FileStream(installer, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 VerifyInstaller(installer, input, certificate);
-                using (var setup = Process.Start(new ProcessStartInfo(installer)
+                using (var setup = Process.Start(new ProcessStartInfo(installer, arguments)
                 {
                     UseShellExecute = true,
                     WorkingDirectory = folder
