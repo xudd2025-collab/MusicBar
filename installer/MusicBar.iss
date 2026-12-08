@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.29"
+  #define AppVersion "1.0.32"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\MusicBar"

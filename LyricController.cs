@@ -25,12 +25,13 @@ namespace MusicBar
         public double OriginalLineProgress, TranslationLineProgress;
         public bool IsSongInfo;
         public int CurrentLineIndex = -1;
-        public string Message = "打开 QQ 音乐或网易云音乐，并播放一首歌。";
+        public string Message = "打开已启用的播放器，并播放一首歌。";
         public bool ManualMode;
         public bool ManualPlaying;
         public bool Searching;
         public bool QQRunning;
         public bool NetEaseRunning;
+        public bool BodianRunning;
         public bool NeedsNetEaseIntegration
         {
             get { return Snapshot.Player == MusicPlayer.NetEase && Snapshot.HasTrack && !Snapshot.HasTimeline; }
@@ -98,7 +99,7 @@ namespace MusicBar
             Settings.Normalize();
             Store.Save(Settings);
             nextPoll = DateTime.MinValue;
-            bool disabledCurrent = Snapshot.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || Snapshot.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled;
+            bool disabledCurrent = Snapshot.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || Snapshot.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled || Snapshot.Player == MusicPlayer.Bodian && !Settings.BodianEnabled;
             if (disabledCurrent)
             {
                 CancelRequest();
@@ -116,17 +117,19 @@ namespace MusicBar
         }
         private async Task PollAsync()
         {
-            MusicSnapshot latest = await Reader.ReadAsync(Settings.QQEnabled, Settings.NetEaseEnabled, Settings.PreferredPlayer);
+            MusicSnapshot latest = await Reader.ReadAsync(Settings.QQEnabled, Settings.NetEaseEnabled, Settings.BodianEnabled, Settings.PreferredPlayer);
             if (disposed) return;
             QQRunning = Reader.IsPlayerRunning(MusicPlayer.QQMusic);
             NetEaseRunning = Reader.IsPlayerRunning(MusicPlayer.NetEase);
+            BodianRunning = Reader.IsPlayerRunning(MusicPlayer.Bodian);
             ApplySnapshot(latest, DateTime.UtcNow);
         }
         internal void ApplySnapshot(MusicSnapshot latest, DateTime utcNow)
         {
             if (disposed) return;
-            if (latest != null && (latest.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || latest.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled))
+            if (latest != null && (latest.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || latest.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled || latest.Player == MusicPlayer.Bodian && !Settings.BodianEnabled))
                 latest = new MusicSnapshot { Status = "当前播放器插件已关闭，等待已启用的播放器。" };
+            LyricDocument previousBodianLyrics = Snapshot.BodianLyrics;
             Snapshot = latest ?? new MusicSnapshot();
             LogPlaybackSnapshot(Snapshot, utcNow);
             if (Snapshot.HasTrack)
@@ -144,6 +147,11 @@ namespace MusicBar
                     Current = Next = CurrentTranslation = ""; RemainingLineSeconds = 0;
                     consecutiveFailures = inconclusiveAttempts = 0;
                     nextLyricRetryUtc = DateTime.MaxValue;
+                    BeginLoad();
+                }
+                else if ((Document == null || automaticDocument) && !ManualMode &&
+                    Snapshot.BodianLyrics != null && Snapshot.BodianLyrics != previousBodianLyrics)
+                {
                     BeginLoad();
                 }
                 else if ((Document == null || automaticDocument) && !ManualMode && Snapshot.IsPlaying && LookupInformationImproved(utcNow))
@@ -259,6 +267,12 @@ namespace MusicBar
                 UpdateLine(); Notify(); return;
             }
             int requestedRevision = revision;
+            if (requestedTrack.BodianLyrics != null)
+            {
+                Document = requestedTrack.BodianLyrics; automaticDocument = true;
+                documentPlaybackKey = requestedTrack.PlaybackKey;
+                UpdateLine();
+            }
             var request = new CancellationTokenSource();
             lyricRequest = request;
             Searching = true;
@@ -454,8 +468,8 @@ namespace MusicBar
                         if (Settings.HideInstrumental && end - Document.Lines[index].Seconds >= Math.Max(20, Settings.InstrumentalHoldSeconds + 4))
                             singingEnd = Math.Min(end, Document.Lines[index].Seconds + Settings.InstrumentalHoldSeconds);
                         OriginalLineProgress = LrcParser.KaraokeProgress(Document.Lines[index], position, singingEnd);
-                        if (!string.IsNullOrWhiteSpace(translation) && index < Document.TranslationLines.Count)
-                            TranslationLineProgress = LrcParser.KaraokeProgress(Document.TranslationLines[index], position, singingEnd);
+                        if (!string.IsNullOrWhiteSpace(translation))
+                            TranslationLineProgress = OriginalLineProgress;
                         if (Settings.KaraokeEnabled)
                         {
                             OriginalKaraokeProgress = OriginalLineProgress;

@@ -79,13 +79,21 @@ namespace MusicBar
         {
             CheckDisposed();
             token.ThrowIfCancellationRequested();
-            if (player != MusicPlayer.QQMusic && player != MusicPlayer.NetEase)
-                throw new ArgumentException("请选择 QQ 音乐或网易云音乐。", "player");
+            if (player != MusicPlayer.QQMusic && player != MusicPlayer.NetEase && player != MusicPlayer.LrcLib)
+                throw new ArgumentException("请选择有效的歌词来源。", "player");
             query = (query ?? "").Trim();
             if (query.Length == 0) return new List<LyricSearchResult>();
             if (query.Length > 200) throw new ArgumentException("搜索文字过长。", "query");
             List<LyricSearchResult> songs;
-            if (player == MusicPlayer.QQMusic)
+            if (player == MusicPlayer.LrcLib)
+            {
+                var response = await GetJsonAsync(player, "https://lrclib.net/api/search?q=" + Uri.EscapeDataString(query), token).ConfigureAwait(false);
+                songs = new List<LyricSearchResult>();
+                foreach (var item in Children(response, "tracks"))
+                    songs.Add(new LyricSearchResult { Player = player, Id = StringValue(item, "id"), Title = StringValue(item, "trackName"),
+                        Artist = StringValue(item, "artistName"), Album = StringValue(item, "albumName"), DurationSeconds = Number(item, "duration", 0) });
+            }
+            else if (player == MusicPlayer.QQMusic)
             {
                 songs = await SearchQQAsync(query, token).ConfigureAwait(false);
             }
@@ -215,6 +223,18 @@ namespace MusicBar
             }
             if (song.Player == MusicPlayer.QQMusic)
                 return await FetchQQAsync(song, token, translationToken, generation).ConfigureAwait(false);
+            if (song.Player == MusicPlayer.LrcLib)
+            {
+                var entry = await GetJsonAsync(song.Player, "https://lrclib.net/api/get/" + song.Id, token).ConfigureAwait(false);
+                if (StringValue(entry, "id") != song.Id) throw new InvalidOperationException("LRCLIB 返回了不同的录音。");
+                string text = StringValue(entry, "syncedLyrics");
+                if (string.IsNullOrWhiteSpace(text)) text = StringValue(entry, "plainLyrics");
+                if (string.IsNullOrWhiteSpace(text)) return cached;
+                var lyrics = CreateDocument(text, "", "LRCLIB");
+                lyrics.WordTimingChecked = true;
+                TryWriteCache(song, text, lyrics, true, generation);
+                return lyrics;
+            }
             string lrc = "", translation = "", wordTiming = "", translatedWordTiming = "";
             string translationError = "";
             string source = MusicSnapshot.PlayerName(song.Player);
@@ -506,6 +526,7 @@ namespace MusicBar
         {
             CheckDisposed();
             if (song == null || !song.HasTrack) return null;
+            if (song.BodianLyrics != null && song.BodianLyrics.HasTranslation) return song.BodianLyrics;
             if (song.Player == MusicPlayer.NetEase && MusicSnapshot.ValidNetEaseTrackId(song.PlatformTrackId))
             {
                 string rawLrc; bool checkedTranslation;
@@ -513,7 +534,8 @@ namespace MusicBar
                     Title = song.Title, Artist = song.Artist, Album = song.Album,
                     DurationSeconds = song.DurationSeconds }, out rawLrc, out checkedTranslation);
             }
-            return TryReadMatchedCache(song, CancellationToken.None, false, Volatile.Read(ref cacheGeneration));
+            var matched = TryReadMatchedCache(song, CancellationToken.None, false, Volatile.Read(ref cacheGeneration));
+            return matched != null && matched.HasTranslation ? matched : song.BodianLyrics ?? matched;
         }
 
         public async Task<LyricDocument> FindAsync(MusicSnapshot song, CancellationToken token)
@@ -522,6 +544,7 @@ namespace MusicBar
             token.ThrowIfCancellationRequested();
             int generation = Volatile.Read(ref cacheGeneration);
             if (song == null || !song.HasTrack) return null;
+            if (song.BodianLyrics != null && song.BodianLyrics.HasTranslation) return song.BodianLyrics;
             DiagnosticsLog.Write("查找请求", "播放器=" + MusicSnapshot.PlayerName(song.Player) + " 歌名=" + song.Title + " 歌手=" + song.Artist +
                 " 专辑=" + song.Album + " 时长秒=" + song.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture));
             // The local player supplies the exact recording ID. Fetch that ID (and its
@@ -534,16 +557,32 @@ namespace MusicBar
                 }, token, token, generation).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(song.Artist) &&
                 (string.IsNullOrWhiteSpace(song.Album) || song.DurationSeconds <= 0))
-                return null;
+                return song.BodianLyrics;
             LyricDocument matchedCache = TryReadMatchedCache(song, token, true, generation);
             if (matchedCache != null)
             {
                 DiagnosticsLog.Write("匹配缓存", "找到已验证的歌词绑定 歌名=" + song.Title + " 来源=" + matchedCache.Source);
-                return matchedCache;
+                return matchedCache.HasTranslation ? matchedCache : song.BodianLyrics ?? matchedCache;
             }
             string queryTitle = song.Player == MusicPlayer.QQMusic ? QQSearchTitle(song.Title) : song.Title;
             string queryArtist = song.Player == MusicPlayer.QQMusic ? TrimQQArtistDisplayNames(song.Artist) : song.Artist;
             string query = queryTitle + (string.IsNullOrWhiteSpace(queryArtist) ? "" : " " + queryArtist);
+            if (song.Player == MusicPlayer.Bodian)
+            {
+                LookupResult match = null;
+                foreach (MusicPlayer source in new[] { MusicPlayer.NetEase, MusicPlayer.QQMusic, MusicPlayer.LrcLib })
+                {
+                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+                    {
+                        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                        string search = source == MusicPlayer.NetEase ? query : queryTitle;
+                        var lookup = await LookupAsync(song, search, timeout.Token, token, generation, source).ConfigureAwait(false);
+                        if (lookup.HasTimedLyrics && lookup.Document.HasTranslation) return FinishLookup(song, lookup, generation);
+                        if (match == null || !match.HasTimedLyrics && (lookup.Document != null || match.Failure != null && lookup.Failure == null)) match = lookup;
+                    }
+                }
+                return song.BodianLyrics ?? FinishLookup(song, match, generation);
+            }
             // QQ's public desktop search can require login for title + artist
             // while the title query remains available. Artist, album, duration
             // and recording-version checks still decide which result is usable.
@@ -778,12 +817,15 @@ namespace MusicBar
         }
 
         private async Task<LookupResult> LookupAsync(MusicSnapshot song, string query,
-            CancellationToken requestToken, CancellationToken translationToken, int generation)
+            CancellationToken requestToken, CancellationToken translationToken, int generation, MusicPlayer provider = MusicPlayer.None)
         {
             LookupResult result = new LookupResult();
             try
             {
+                if (provider != MusicPlayer.None) { song = song.Copy(); song.Player = provider; }
                 List<LyricSearchResult> results = await SearchAsync(song.Player, query, requestToken).ConfigureAwait(false);
+                if (provider != MusicPlayer.None && !string.IsNullOrWhiteSpace(song.Album))
+                    results.RemoveAll(candidate => !DisplayAlbumMatches(song.Album, candidate, false));
                 result.Song = song.Player == MusicPlayer.QQMusic && string.IsNullOrWhiteSpace(song.Album)
                     ? SelectQQMatchWithoutAlbum(song, results)
                     : SelectAutomaticMatch(song, results);
@@ -980,8 +1022,12 @@ namespace MusicBar
             {
                 using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
                 {
-                    request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-                    request.Headers.Referrer = new Uri(player == MusicPlayer.QQMusic ? "https://y.qq.com/" : "https://music.163.com/");
+                    if (player == MusicPlayer.LrcLib) request.Headers.UserAgent.ParseAdd("MusicBar/1.0");
+                    else
+                    {
+                        request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                        request.Headers.Referrer = new Uri(player == MusicPlayer.QQMusic ? "https://y.qq.com/" : "https://music.163.com/");
+                    }
                     request.Headers.Accept.ParseAdd("application/json");
                     using (HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, token).ConfigureAwait(false))
                     {
@@ -992,7 +1038,9 @@ namespace MusicBar
                         string body = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).TrimStart('\uFEFF').Trim();
                         token.ThrowIfCancellationRequested();
                         // Some QQ web endpoints still wrap JSON in a JSONP callback.
-                        if (!body.StartsWith("{", StringComparison.Ordinal))
+                        if (player == MusicPlayer.LrcLib && body.StartsWith("[", StringComparison.Ordinal))
+                            body = "{\"tracks\":" + body + "}";
+                        else if (player == MusicPlayer.QQMusic && !body.StartsWith("{", StringComparison.Ordinal))
                         {
                             int start = body.IndexOf('{'), end = body.LastIndexOf('}');
                             if (start >= 0 && end >= start) body = body.Substring(start, end - start + 1);
@@ -1305,10 +1353,10 @@ namespace MusicBar
                 if (!Regex.IsMatch(song.Id ?? "", @"\A[A-Za-z0-9]{1,64}\z"))
                     throw new ArgumentException("QQ 音乐歌曲编号无效。", "song");
             }
-            else if (song.Player == MusicPlayer.NetEase)
+            else if (song.Player == MusicPlayer.NetEase || song.Player == MusicPlayer.LrcLib)
             {
                 if (!Regex.IsMatch(song.Id ?? "", @"\A[0-9]{1,20}\z"))
-                    throw new ArgumentException("网易云音乐歌曲编号无效。", "song");
+                    throw new ArgumentException(MusicSnapshot.PlayerName(song.Player) + "歌曲编号无效。", "song");
             }
             else throw new ArgumentException("请选择 QQ 音乐或网易云音乐。", "song");
         }
@@ -1334,7 +1382,8 @@ namespace MusicBar
                 observed.DurationSeconds <= 0 ||
                 double.IsNaN(observed.DurationSeconds) || double.IsInfinity(observed.DurationSeconds) ||
                 !string.IsNullOrWhiteSpace(observed.Album) && !DisplayAlbumMatches(observed.Album, chosen, observed.Player == MusicPlayer.QQMusic)) return false;
-            if (chosen.Player != observed.Player) return false;
+            if (chosen.Player != observed.Player && !(observed.Player == MusicPlayer.Bodian &&
+                (chosen.Player == MusicPlayer.NetEase || chosen.Player == MusicPlayer.QQMusic || chosen.Player == MusicPlayer.LrcLib))) return false;
             MusicSnapshot recording = new MusicSnapshot
             {
                 Player = chosen.Player, Title = observed.Title, Artist = observed.Artist,

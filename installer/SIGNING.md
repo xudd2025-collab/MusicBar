@@ -1,5 +1,9 @@
 # 正式发布与 Windows 签名
 
+## 本地开发包
+
+运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-Installer.ps1 -LocalSigned`。脚本在当前用户的个人证书存储创建或复用 MusicBar 本地开发证书，使用 SHA-256 签署暂存的主程序、卸载程序和安装包。便携包、安装包、公开证书与校验值在 `dist\local`。首次生成的私钥不可导出。自签名开发证书没有公共信任或 SmartScreen 下载信誉。
+
 `Build-Installer.ps1` 默认构建未签名的开发包。对外发布请加 `-Signed`：暂存区的 `MusicBar.exe` 先签名并验签，再由 Inno Setup 自身调用同一工具签名卸载程序和外层安装程序。最后验证安装程序，并从最终文件生成 ZIP、更新清单和 SHA-256。打包不改原始编译输出；如需已签名的主程序，请从正式便携包获取。未配置签名、发行者不符或没有时间戳会中止正式发布。
 
 ## GitHub Actions（不需要上传私钥）

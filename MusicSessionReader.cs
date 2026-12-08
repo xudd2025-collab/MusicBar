@@ -22,19 +22,24 @@ namespace MusicBar
         private string _lastManagerError = "";
         private volatile bool _disposed;
         private readonly NetEaseBridgeReader _netease = new NetEaseBridgeReader();
+        private readonly BodianReader _bodian = new BodianReader();
         private MusicSnapshot _lastNetEase;
         private DateTime _lastNetEaseUtc;
 
-        public async Task<MusicSnapshot> ReadAsync(bool qqEnabled, bool neteaseEnabled, MusicPlayer preferredPlayer)
+        public Task<MusicSnapshot> ReadAsync(bool qqEnabled, bool neteaseEnabled, MusicPlayer preferredPlayer)
+        {
+            return ReadAsync(qqEnabled, neteaseEnabled, false, preferredPlayer);
+        }
+        public async Task<MusicSnapshot> ReadAsync(bool qqEnabled, bool neteaseEnabled, bool bodianEnabled, MusicPlayer preferredPlayer)
         {
             if (_disposed) return Empty("媒体读取器已关闭");
-            if (!qqEnabled && !neteaseEnabled) return Empty("请先在插件页启用 QQ 音乐或网易云音乐");
+            if (!qqEnabled && !neteaseEnabled && !bodianEnabled) return Empty("请在播放概览中启用一个播放器");
             Task<MusicSnapshot> work;
             lock (_sync)
             {
                 // Reuse a slow native call instead of creating another worker every polling tick.
                 if (_readTask == null || _readTask.IsCompleted)
-                    _readTask = Task.Run(() => ReadCoreAsync(qqEnabled, neteaseEnabled, preferredPlayer));
+                    _readTask = Task.Run(() => ReadCoreAsync(qqEnabled, neteaseEnabled, bodianEnabled, preferredPlayer));
                 work = _readTask;
             }
             var completed = await Task.WhenAny(work, Task.Delay(ReadTimeoutMilliseconds)).ConfigureAwait(false);
@@ -43,7 +48,7 @@ namespace MusicBar
             {
                 var result = await work.ConfigureAwait(false);
                 // A plugin can be disabled while an earlier read is still completing.
-                if (result.Player != MusicPlayer.None && !Enabled(result.Player, qqEnabled, neteaseEnabled))
+                if (result.Player != MusicPlayer.None && !Enabled(result.Player, qqEnabled, neteaseEnabled, bodianEnabled))
                     return Empty("等待已启用播放器的媒体信息");
                 return result;
             }
@@ -54,7 +59,7 @@ namespace MusicBar
         public bool IsPlayerRunning(MusicPlayer player)
         {
             var names = player == MusicPlayer.QQMusic ? new[] { "QQMusic" } :
-                player == MusicPlayer.NetEase ? new[] { "cloudmusic", "NeteaseCloudMusic" } : new string[0];
+                player == MusicPlayer.NetEase ? new[] { "cloudmusic", "NeteaseCloudMusic" } : player == MusicPlayer.Bodian ? new[] { "bodian_pc" } : new string[0];
             foreach (var name in names)
             {
                 Process[] processes = null;
@@ -72,7 +77,29 @@ namespace MusicBar
             return false;
         }
 
-        private async Task<MusicSnapshot> ReadCoreAsync(bool qqEnabled, bool neteaseEnabled, MusicPlayer preferredPlayer)
+        private async Task<MusicSnapshot> ReadCoreAsync(bool qqEnabled, bool neteaseEnabled, bool bodianEnabled, MusicPlayer preferredPlayer)
+        {
+            Task<MusicSnapshot> transport = bodianEnabled ? _bodian.ReadAsync() : Task.FromResult<MusicSnapshot>(null);
+            MusicSnapshot session = await ReadWindowsAsync(qqEnabled, neteaseEnabled, bodianEnabled, preferredPlayer).ConfigureAwait(false);
+            MusicSnapshot bar = await transport.ConfigureAwait(false);
+            if (bar == null || !bar.HasTrack) return session;
+            if (!session.HasTrack) return bar;
+            if (session.Player == MusicPlayer.Bodian)
+            {
+                if (!session.HasTimeline) return bar;
+                if (BodianReader.MetadataKey(session.Title) == BodianReader.MetadataKey(bar.Title) &&
+                    BodianReader.ArtistKey(session.Artist) == BodianReader.ArtistKey(bar.Artist) &&
+                    Math.Abs(session.DurationSeconds - bar.DurationSeconds) <= 1)
+                {
+                    session.BodianLyrics = bar.BodianLyrics;
+                    session.PlatformTrackId = bar.PlatformTrackId;
+                }
+                return session;
+            }
+            if (session.IsPlaying != bar.IsPlaying) return bar.IsPlaying ? bar : session;
+            return preferredPlayer == MusicPlayer.Bodian ? bar : session;
+        }
+        private async Task<MusicSnapshot> ReadWindowsAsync(bool qqEnabled, bool neteaseEnabled, bool bodianEnabled, MusicPlayer preferredPlayer)
         {
             _lifetime.Token.ThrowIfCancellationRequested();
             MusicSnapshot netease = neteaseEnabled ? await _netease.ReadAsync(_lifetime.Token).ConfigureAwait(false) : null;
@@ -92,7 +119,7 @@ namespace MusicBar
                     _managerRetryUtc = DateTime.UtcNow.AddSeconds(5);
                 }
             }
-            if (_manager == null) return netease ?? Waiting(qqEnabled, neteaseEnabled, _lastManagerError);
+            if (_manager == null) return netease ?? Waiting(qqEnabled, neteaseEnabled, bodianEnabled, _lastManagerError);
 
             try
             {
@@ -105,7 +132,7 @@ namespace MusicBar
                     {
                         var source = session.SourceAppUserModelId ?? "";
                         var player = IdentifyPlayer(source);
-                        if (!Enabled(player, qqEnabled, neteaseEnabled)) continue;
+                        if (!Enabled(player, qqEnabled, neteaseEnabled, bodianEnabled)) continue;
                         var playback = session.GetPlaybackInfo();
                         bool playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                         if (player == MusicPlayer.NetEase && netease != null) playing = netease.IsPlaying;
@@ -118,7 +145,7 @@ namespace MusicBar
                     catch { /* A session can disappear while Windows enumerates it. */ }
                 }
                 candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
-                if (candidates.Count == 0) return netease ?? Waiting(qqEnabled, neteaseEnabled, "");
+                if (candidates.Count == 0) return netease ?? Waiting(qqEnabled, neteaseEnabled, bodianEnabled, "");
                 if (netease != null && !candidates.Exists(c => c.Player == MusicPlayer.NetEase))
                 {
                     int bridgeScore = (netease.IsPlaying ? 100 : 0) + (preferredPlayer == MusicPlayer.NetEase ? 20 : 0);
@@ -187,7 +214,7 @@ namespace MusicBar
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { readError = ShortMessage(ex); }
                 }
-                return netease ?? blank ?? Waiting(qqEnabled, neteaseEnabled, readError);
+                return netease ?? blank ?? Waiting(qqEnabled, neteaseEnabled, bodianEnabled, readError);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -196,7 +223,7 @@ namespace MusicBar
                 _manager = null;
                 _managerRetryUtc = DateTime.UtcNow.AddSeconds(2);
                 _lastManagerError = ShortMessage(ex);
-                return netease ?? Waiting(qqEnabled, neteaseEnabled, _lastManagerError);
+                return netease ?? Waiting(qqEnabled, neteaseEnabled, bodianEnabled, _lastManagerError);
             }
         }
 
@@ -314,16 +341,17 @@ namespace MusicBar
             string value = (source ?? "").ToLowerInvariant();
             if (value.Contains("qqmusic") || value.Contains("qq.music")) return MusicPlayer.QQMusic;
             if (value.Contains("cloudmusic") || value.Contains("neteasemusic")) return MusicPlayer.NetEase;
+            if (value.Contains("bodian_pc") || value.Contains("cn.wenyu.bodian")) return MusicPlayer.Bodian;
             return MusicPlayer.None;
         }
 
-        private MusicSnapshot Waiting(bool qqEnabled, bool neteaseEnabled, string error)
+        private MusicSnapshot Waiting(bool qqEnabled, bool neteaseEnabled, bool bodianEnabled, string error)
         {
             var detected = new List<string>();
             if (qqEnabled && IsPlayerRunning(MusicPlayer.QQMusic)) detected.Add("QQ 音乐");
             if (neteaseEnabled && IsPlayerRunning(MusicPlayer.NetEase)) detected.Add("网易云音乐");
-            string status = detected.Count > 0 ? "已检测到 " + string.Join("、", detected.ToArray()) + "；等待媒体信息，请播放歌曲并开启系统媒体控制" :
-                "请启动 " + (qqEnabled && neteaseEnabled ? "QQ 音乐或网易云音乐" : qqEnabled ? "QQ 音乐" : "网易云音乐") + "并播放歌曲";
+            if (bodianEnabled && IsPlayerRunning(MusicPlayer.Bodian)) detected.Add("波点音乐");
+            string status = detected.Count > 0 ? "已检测到 " + string.Join("、", detected.ToArray()) + "，等待播放信息" : "请启动已启用的播放器并播放歌曲";
             if (detected.Contains("网易云音乐")) status += "。网易云：在「设置→系统」开启 SMTC 后继续播放";
             if (!string.IsNullOrEmpty(error)) status += "。Windows 媒体会话：" + error;
             return Empty(status);
@@ -360,9 +388,9 @@ namespace MusicBar
             }
         }
 
-        private static bool Enabled(MusicPlayer player, bool qqEnabled, bool neteaseEnabled)
+        private static bool Enabled(MusicPlayer player, bool qqEnabled, bool neteaseEnabled, bool bodianEnabled)
         {
-            return (player == MusicPlayer.QQMusic && qqEnabled) || (player == MusicPlayer.NetEase && neteaseEnabled);
+            return (player == MusicPlayer.QQMusic && qqEnabled) || (player == MusicPlayer.NetEase && neteaseEnabled) || (player == MusicPlayer.Bodian && bodianEnabled);
         }
         private static string Clean(string value) { return (value ?? "").Trim(); }
         private static MusicSnapshot Empty(string status) { return new MusicSnapshot { Status = status }; }

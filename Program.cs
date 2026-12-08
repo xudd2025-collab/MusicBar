@@ -36,7 +36,7 @@ namespace MusicBar
                         DiagnosticsLog.Initialize(store.DataDirectory);
                         DiagnosticsLog.Write("启动", "MusicBar " + Application.ProductVersion + " 启动；诊断日志按日期保存在 data\\logs。");
                         var settings = store.Load();
-                        Theme.SetDaylight(settings.UseDaylightAt(DateTime.Now));
+                        Theme.SetAppearance(settings.UseDaylightAt(DateTime.Now), settings.InterfaceStyle == "glass");
                         using (var controller = new LyricController(settings, store))
                         using (var overlay = new LyricOverlay())
                         using (var form = new MainForm(controller, overlay, automatic))

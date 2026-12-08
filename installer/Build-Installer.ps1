@@ -1,7 +1,8 @@
-param([string]$CompilerPath, [switch]$SkipBuild, [switch]$Signed)
+﻿param([string]$CompilerPath, [switch]$SkipBuild, [switch]$Signed, [switch]$LocalSigned)
 $ErrorActionPreference = 'Stop'
 $projectDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'Signing.ps1')
+if ($LocalSigned -and $Signed) { throw 'Select one signing mode.' }
 if ($Signed) {
     if ([string]::IsNullOrWhiteSpace($env:SIGNING_PUBLISHER)) { throw 'Configure SIGNING_PUBLISHER before building a release.' }
     $tool = (Get-Command signtool.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -15,6 +16,7 @@ if ($repository -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$
 $exePath = Join-Path $projectDirectory 'release\MusicBar.exe'
 $version = ([Version](Get-Item -LiteralPath $exePath).VersionInfo.FileVersion).ToString(3)
 $distPath = Join-Path $projectDirectory 'dist'
+if ($LocalSigned) { $distPath = Join-Path $distPath 'local' }
 $stagePath = Join-Path $distPath 'stage\MusicBar'
 New-Item -ItemType Directory -Path $stagePath -Force | Out-Null
 # Stage contains only these explicitly allowed files. User data is never copied.
@@ -38,6 +40,20 @@ if (-not $CompilerPath) {
 }
 if (-not $CompilerPath -or -not (Test-Path -LiteralPath $CompilerPath)) { throw '需要 Inno Setup 6 或 7，请安装官方版本并用 -CompilerPath 指定 ISCC.exe。' }
 $isccArgs = @()
+if ($LocalSigned) {
+    $subject = 'CN=MusicBar Local Development'
+    $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+        $_.Subject -eq $subject -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date)
+    } | Sort-Object NotAfter -Descending | Select-Object -First 1
+    if (!$cert) {
+        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(1)
+    }
+    $signScript = Join-Path $PSScriptRoot 'Sign-LocalFile.ps1'
+    & $signScript -Path (Join-Path $stagePath 'MusicBar.exe') -Thumbprint $cert.Thumbprint
+    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $signCommand = '$q' + $powershell.Replace('$','$$') + '$q -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $q' + $signScript.Replace('$','$$') + '$q -Thumbprint ' + $cert.Thumbprint + ' -Path $f'
+    $isccArgs = @('/DSignRelease',('/SMusicBarSign=' + $signCommand))
+}
 if ($Signed) {
     $app = Join-Path $stagePath 'MusicBar.exe'
     & $tool @signArgs $app
@@ -53,6 +69,15 @@ $portablePath = Join-Path $distPath "MusicBar-Portable-$version.zip"
 Compress-Archive -LiteralPath $stagePath -DestinationPath $portablePath -Force
 $installerName = "MusicBar-Setup-$version.exe"
 $installerPath = Join-Path $distPath $installerName
+if ($LocalSigned) {
+    Assert-MusicBarLocalSignature $installerPath $cert.Thumbprint
+    $null = Export-Certificate -Cert $cert -FilePath (Join-Path $distPath 'MusicBar-Local.cer')
+    $checksums = foreach ($asset in @($installerPath,$portablePath)) { '{0}  {1}' -f (Get-FileHash -LiteralPath $asset).Hash, (Split-Path -Leaf $asset) }
+    $checksums | Set-Content -LiteralPath (Join-Path $distPath 'SHA256SUMS.txt') -Encoding ascii
+    Write-Output "Local installer: $installerPath"
+    Write-Output "Local portable: $portablePath"
+    return
+}
 if ($Signed) { Assert-MusicBarSignature $installerPath $env:SIGNING_PUBLISHER }
 $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $baseUrl = "https://github.com/$repository/releases/download/v$version"

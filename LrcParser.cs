@@ -42,6 +42,18 @@ namespace MusicBar
                 value == "music break" || value == "♪" || value == "♫" || value == "♬";
         }
 
+        internal static double FileOffsetSeconds(string content)
+        {
+            double seconds = 0;
+            foreach (Match offset in Offset.Matches(content))
+            {
+                long milliseconds;
+                if (long.TryParse(offset.Groups["value"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out milliseconds))
+                    seconds = milliseconds / 1000.0;
+            }
+            return seconds;
+        }
+
         public static LyricDocument Parse(string text)
         {
             LyricDocument document = new LyricDocument();
@@ -49,14 +61,7 @@ namespace MusicBar
             string content = WebUtility.HtmlDecode(text).TrimStart('\uFEFF');
             content = content.Replace("\r\n", "\n").Replace('\r', '\n');
             // Read offset before timestamps; a header is allowed at the end of a file.
-            double offsetSeconds = 0;
-            foreach (Match offset in Offset.Matches(content))
-            {
-                long milliseconds;
-                if (long.TryParse(offset.Groups["value"].Value, NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out milliseconds))
-                    offsetSeconds = milliseconds / 1000.0;
-            }
+            double offsetSeconds = FileOffsetSeconds(content);
             List<string> plainLines = new List<string>();
             List<IndexedLine> timed = new List<IndexedLine>();
             int order = 0;

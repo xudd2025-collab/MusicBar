@@ -1,4 +1,4 @@
-param([switch]$RenderOnly, [switch]$AnimationOnly)
+﻿param([switch]$RenderOnly, [switch]$AnimationOnly)
 $ErrorActionPreference = 'Stop'
 $projectDirectory = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $compilerDirectory = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'

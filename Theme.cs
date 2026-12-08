@@ -10,24 +10,42 @@ namespace MusicBar
     {
         // Only interface colors participate in this palette. Never translate a lyric or swatch color.
         private enum Role { Background, Surface, Input, Text, Muted, Accent, Border, Navigation, AccentSurface, PrimaryHover, PrimaryDown, SecondaryHover, Success, Warning }
-        private static readonly Color[,] palette = {
-            { Color.FromArgb(unchecked((int)0xFF121215)), Color.FromArgb(unchecked((int)0xFFF3F4F8)) }, // Background
-            { Color.FromArgb(unchecked((int)0xFF202024)), Color.FromArgb(unchecked((int)0xFFFFFFFF)) }, // Surface
-            { Color.FromArgb(unchecked((int)0xFF2F2F34)), Color.FromArgb(unchecked((int)0xFFECEDF2)) }, // Input
-            { Color.FromArgb(unchecked((int)0xFFF1F4F8)), Color.FromArgb(unchecked((int)0xFF1B1D25)) }, // Text
-            { Color.FromArgb(unchecked((int)0xFFB4B4BE)), Color.FromArgb(unchecked((int)0xFF525A69)) }, // Muted
-            { Color.FromArgb(unchecked((int)0xFF71B8FF)), Color.FromArgb(unchecked((int)0xFF075DB5)) }, // Accent
-            { Color.FromArgb(unchecked((int)0xFF414147)), Color.FromArgb(unchecked((int)0xFFCFD4DE)) }, // Border
-            { Color.FromArgb(unchecked((int)0xFF19191C)), Color.FromArgb(unchecked((int)0xFFF9FAFC)) }, // Navigation
-            { Color.FromArgb(unchecked((int)0xFF283E58)), Color.FromArgb(unchecked((int)0xFFDCEBFD)) }, // AccentSurface
-            { Color.FromArgb(unchecked((int)0xFF9BDAFF)), Color.FromArgb(unchecked((int)0xFF064F9C)) }, // PrimaryHover
-            { Color.FromArgb(unchecked((int)0xFF5DB2E5)), Color.FromArgb(unchecked((int)0xFF063D7B)) }, // PrimaryDown
-            { Color.FromArgb(unchecked((int)0xFF263544)), Color.FromArgb(unchecked((int)0xFFDFE6F0)) }, // SecondaryHover
-            { Color.FromArgb(unchecked((int)0xFF8DE3C7)), Color.FromArgb(unchecked((int)0xFF13674F)) }, // Success
-            { Color.FromArgb(unchecked((int)0xFFFFA498)), Color.FromArgb(unchecked((int)0xFFAC312D)) }, // Warning
+        private static readonly Color[,] classicPalette = {
+            { Color.FromArgb(18, 29, 26), Color.FromArgb(244, 243, 236) },
+            { Color.FromArgb(28, 41, 37), Color.FromArgb(255, 254, 250) },
+            { Color.FromArgb(40, 57, 50), Color.FromArgb(233, 236, 228) },
+            { Color.FromArgb(240, 242, 233), Color.FromArgb(29, 48, 40) },
+            { Color.FromArgb(175, 190, 179), Color.FromArgb(84, 102, 90) },
+            { Color.FromArgb(175, 217, 168), Color.FromArgb(50, 98, 68) },
+            { Color.FromArgb(56, 75, 65), Color.FromArgb(207, 215, 202) },
+            { Color.FromArgb(22, 34, 29), Color.FromArgb(233, 237, 227) },
+            { Color.FromArgb(46, 72, 55), Color.FromArgb(214, 231, 209) },
+            { Color.FromArgb(198, 232, 184), Color.FromArgb(41, 84, 55) },
+            { Color.FromArgb(149, 201, 142), Color.FromArgb(33, 70, 46) },
+            { Color.FromArgb(49, 66, 56), Color.FromArgb(221, 229, 216) },
+            { Color.FromArgb(161, 227, 190), Color.FromArgb(40, 103, 68) },
+            { Color.FromArgb(255, 164, 152), Color.FromArgb(172, 49, 45) },
+        };
+        private static readonly Color[,] glassPalette = {
+            { Color.FromArgb(17, 22, 39), Color.FromArgb(233, 240, 251) }, // Background
+            { Color.FromArgb(33, 43, 69), Color.FromArgb(247, 251, 255) }, // Surface
+            { Color.FromArgb(45, 56, 84), Color.FromArgb(230, 239, 252) }, // Input
+            { Color.FromArgb(243, 247, 255), Color.FromArgb(21, 35, 62) }, // Text
+            { Color.FromArgb(179, 191, 217), Color.FromArgb(75, 94, 123) }, // Muted
+            { Color.FromArgb(150, 200, 255), Color.FromArgb(21, 79, 171) }, // Accent
+            { Color.FromArgb(82, 96, 132), Color.FromArgb(194, 211, 236) }, // Border
+            { Color.FromArgb(27, 34, 58), Color.FromArgb(238, 244, 253) }, // Navigation
+            { Color.FromArgb(52, 74, 115), Color.FromArgb(210, 228, 252) }, // AccentSurface
+            { Color.FromArgb(183, 219, 255), Color.FromArgb(18, 64, 148) }, // PrimaryHover
+            { Color.FromArgb(122, 174, 236), Color.FromArgb(16, 55, 129) }, // PrimaryDown
+            { Color.FromArgb(56, 72, 108), Color.FromArgb(223, 234, 250) }, // SecondaryHover
+            { Color.FromArgb(124, 231, 188), Color.FromArgb(22, 114, 81) }, // Success
+            { Color.FromArgb(255, 167, 184), Color.FromArgb(164, 39, 65) }, // Warning
         };
         public static bool IsDaylight { get; private set; }
-        private static Color Ink(Role role) { return palette[(int)role, IsDaylight ? 1 : 0]; }
+        internal static bool IsGlass { get; private set; }
+        private static Color[,] Palette { get { return IsGlass ? glassPalette : classicPalette; } }
+        private static Color Ink(Role role) { return Palette[(int)role, IsDaylight ? 1 : 0]; }
         public static Color Background { get { return Ink(Role.Background); } }
         public static Color Surface { get { return Ink(Role.Surface); } }
         public static Color Input { get { return Ink(Role.Input); } }
@@ -43,15 +61,24 @@ namespace MusicBar
         public static Color Success { get { return Ink(Role.Success); } }
         public static Color Warning { get { return Ink(Role.Warning); } }
         internal static readonly Color PreviewSurface = Color.FromArgb(34, 40, 52);
-        private static event Action Changed;
+        private static event Action<Color[,], int> Changed;
         private static bool initialized;
         public static void SetDaylight(bool light)
         {
-            if (initialized && IsDaylight == light) return;
-            bool changed = IsDaylight != light;
-            IsDaylight = light; initialized = true;
-            ApplyProcessTheme();
-            if (changed && Changed != null) Changed();
+            SetAppearance(light, IsGlass);
+        }
+        internal static void SetAppearance(bool light, bool glass)
+        {
+            bool daylightChanged = IsDaylight != light;
+            bool styleChanged = IsGlass != glass;
+            if (initialized && !daylightChanged && !styleChanged) return;
+            var previous = Palette;
+            int previousTone = IsDaylight ? 1 : 0;
+            IsDaylight = light;
+            IsGlass = glass;
+            if (!initialized || daylightChanged) ApplyProcessTheme();
+            initialized = true;
+            if (Changed != null) Changed(previous, previousTone);
         }
         public static Font Font(float size, FontStyle style) { return new Font("Microsoft YaHei UI", size, style); }
         public static Label Label(string text, float size, Color color)
@@ -68,7 +95,7 @@ namespace MusicBar
         }
         public static CheckBox Check(string text, bool value)
         {
-            return new SwitchCheckBox { Text = text, Checked = value, AutoSize = true, ForeColor = Text, BackColor = Background, Font = Font(10, FontStyle.Regular), Cursor = Cursors.Hand, Padding = new Padding(0, 3, 0, 3) };
+            return new SwitchCheckBox { Text = text, Checked = value, AutoSize = true, ForeColor = Text, Font = Font(10, FontStyle.Regular), Cursor = Cursors.Hand, Padding = new Padding(0, 3, 0, 3) };
         }
         public static NumericUpDown Number(decimal min, decimal max, decimal value, int decimals)
         {
@@ -84,11 +111,11 @@ namespace MusicBar
             };
             return combo;
         }
-        public static Panel Card() { return new BorderPanel { Width = 750, BackColor = Surface, Padding = new Padding(20), Margin = new Padding(0, 0, 16, 16) }; }
+        public static Panel Card() { return new BorderPanel { Width = 750, Padding = new Padding(20), Margin = new Padding(0, 0, 16, 16) }; }
         public static ContextMenuStrip Menu()
         {
             var menu = new ContextMenuStrip { BackColor = Surface, ForeColor = Text, Font = Font(10, FontStyle.Regular), Renderer = new DarkMenuRenderer(), ShowImageMargin = false, Padding = new Padding(6), DropShadowEnabled = true };
-            Action refresh = delegate { menu.BackColor = Surface; menu.ForeColor = Text; menu.Invalidate(true); };
+            Action<Color[,], int> refresh = delegate { menu.BackColor = Surface; menu.ForeColor = Text; menu.Invalidate(true); };
             Changed += refresh; menu.Disposed += delegate { Changed -= refresh; };
             return menu;
         }
@@ -107,6 +134,33 @@ namespace MusicBar
             for (Control current = parent; current != null; current = current.Parent)
                 if (current.BackColor.A == 255) return current.BackColor;
             return Background;
+        }
+        internal static void PaintGlass(Graphics graphics, Rectangle bounds, float radius, bool highlighted = false)
+        {
+            if (bounds.Width < 4 || bounds.Height < 4) return;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var rect = new RectangleF(.5f, .5f, bounds.Width - 1, bounds.Height - 1);
+            if (!IsGlass)
+            {
+                using (var shape = RoundPath(rect, 14))
+                using (var fill = new SolidBrush(Surface))
+                using (var edge = new Pen(Border))
+                {
+                    graphics.FillPath(fill, shape);
+                    graphics.DrawPath(edge, shape);
+                }
+                return;
+            }
+            Color top = Color.FromArgb(IsDaylight ? 231 : 225, highlighted ? AccentSurface : Surface);
+            Color bottom = Color.FromArgb(IsDaylight ? 163 : 195, highlighted ? Surface : Navigation);
+            using (var shape = RoundPath(rect, radius))
+            using (var fill = new LinearGradientBrush(rect, top, bottom, 108f))
+            using (var rim = new LinearGradientBrush(rect, Color.FromArgb(IsDaylight ? 248 : 146, Color.White), Color.FromArgb(IsDaylight ? 120 : 140, Border), 100f))
+            using (var edge = new Pen(rim))
+            {
+                graphics.FillPath(fill, shape);
+                graphics.DrawPath(edge, shape);
+            }
         }
         private static IntPtr themeModule;
         private static NativeTheme.AllowDarkMode allowDarkMode;
@@ -132,10 +186,10 @@ namespace MusicBar
         internal static void BindWindow(Form form, Action refreshExtra = null)
         {
             HookHandles(form);
-            Action refresh = delegate
+            Action<Color[,], int> refresh = delegate(Color[,] previous, int previousTone)
             {
                 if (form.IsDisposed || form.Disposing) return;
-                Recolor(form);
+                Recolor(form, previous, previousTone);
                 if (form.IsHandleCreated) ApplyWindowFrame(form.Handle);
                 if (refreshExtra != null) refreshExtra();
                 form.Invalidate(true);
@@ -150,29 +204,28 @@ namespace MusicBar
         }
         // Constructors and state changes assign palette colors. Remap only these chrome properties;
         // preserve transparency, brand artwork, user-selected samples and fixed preview backdrops.
-        private static Color Remap(Color color)
+        private static Color Remap(Color color, Color[,] previous, int previousTone)
         {
             if (color.IsEmpty || color.A != 255) return color;
-            int to = IsDaylight ? 1 : 0;
-            for (int i = 0; i < palette.GetLength(0); i++)
-                if (color.ToArgb() == palette[i, 1 - to].ToArgb()) return palette[i, to];
+            for (int i = 0; i < previous.GetLength(0); i++)
+                if (color.ToArgb() == previous[i, previousTone].ToArgb()) return Ink((Role)i);
             return color;
         }
-        private static void Recolor(Control c)
+        private static void Recolor(Control c, Color[,] previous, int previousTone)
         {
-            Color back = Remap(c.BackColor), fore = Remap(c.ForeColor);
+            Color back = Remap(c.BackColor, previous, previousTone), fore = Remap(c.ForeColor, previous, previousTone);
             if (back != c.BackColor) c.BackColor = back;
             if (fore != c.ForeColor) c.ForeColor = fore;
             var link = c as LinkLabel;
-            if (link != null) { link.LinkColor = Remap(link.LinkColor); link.ActiveLinkColor = Remap(link.ActiveLinkColor); link.VisitedLinkColor = Remap(link.VisitedLinkColor); }
+            if (link != null) { link.LinkColor = Remap(link.LinkColor, previous, previousTone); link.ActiveLinkColor = Remap(link.ActiveLinkColor, previous, previousTone); link.VisitedLinkColor = Remap(link.VisitedLinkColor, previous, previousTone); }
             var button = c as RoundedButton;
             if (button != null)
             {
                 var flat = button.FlatAppearance;
-                flat.BorderColor = Remap(flat.BorderColor); flat.MouseOverBackColor = Remap(flat.MouseOverBackColor); flat.MouseDownBackColor = Remap(flat.MouseDownBackColor);
+                flat.BorderColor = Remap(flat.BorderColor, previous, previousTone); flat.MouseOverBackColor = Remap(flat.MouseOverBackColor, previous, previousTone); flat.MouseDownBackColor = Remap(flat.MouseDownBackColor, previous, previousTone);
             }
             if (c.IsHandleCreated) ApplyControlTheme(c);
-            foreach (Control child in c.Controls) Recolor(child);
+            foreach (Control child in c.Controls) Recolor(child, previous, previousTone);
         }
         private static void ApplyControlTheme(Control control)
         {
@@ -194,6 +247,8 @@ namespace MusicBar
                 NativeTheme.DwmSetWindowAttribute(handle, 35, ref background, 4);
                 NativeTheme.DwmSetWindowAttribute(handle, 36, ref text, 4);
                 NativeTheme.DwmSetWindowAttribute(handle, 34, ref border, 4);
+                int rounded = IsGlass ? 2 : 0;
+                NativeTheme.DwmSetWindowAttribute(handle, 33, ref rounded, 4);
             }
             catch { }
         }
@@ -295,44 +350,164 @@ namespace MusicBar
             }
         }
     }
-    internal sealed class GroupedSettingsTable : TableLayoutPanel
+    internal sealed class GlassBackdrop : TableLayoutPanel
     {
-        public GroupedSettingsTable() { DoubleBuffered = true; }
+        private Bitmap backdrop;
+        private bool paintedDaylight;
+
+        public GlassBackdrop() { DoubleBuffered = true; SetStyle(ControlStyles.ResizeRedraw, true); }
+
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.ParentBackground(Parent));
             if (Width < 2 || Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var shape = Theme.RoundPath(new RectangleF(0, 0, Width - 1, Height - 1), 16))
-            using (var fill = new SolidBrush(BackColor)) e.Graphics.FillPath(fill, shape);
+            if (!Theme.IsGlass)
+            {
+                e.Graphics.Clear(Theme.Background);
+                return;
+            }
+            if (backdrop == null || backdrop.Size != ClientSize || paintedDaylight != Theme.IsDaylight)
+            {
+                if (backdrop != null) backdrop.Dispose();
+                backdrop = new Bitmap(Width, Height);
+                paintedDaylight = Theme.IsDaylight;
+                using (var graphics = Graphics.FromImage(backdrop))
+                {
+                    graphics.Clear(Theme.Background);
+                    PaintGlow(graphics, .25f, .08f, 1.18f, paintedDaylight ? Color.FromArgb(202, 224, 255) : Color.FromArgb(44, 58, 112));
+                    PaintGlow(graphics, .88f, .18f, 1.25f, paintedDaylight ? Color.FromArgb(229, 216, 251) : Color.FromArgb(65, 48, 105));
+                    PaintGlow(graphics, .72f, 1f, 1.1f, paintedDaylight ? Color.FromArgb(206, 234, 250) : Color.FromArgb(23, 59, 87));
+                }
+            }
+            e.Graphics.DrawImageUnscaled(backdrop, Point.Empty);
+        }
+
+        private void PaintGlow(Graphics graphics, float x, float y, float size, Color color)
+        {
+            float width = Width * size, height = Height * size;
+            using (var shape = new GraphicsPath())
+            {
+                shape.AddEllipse(Width * x - width / 2, Height * y - height / 2, width, height);
+                using (var brush = new PathGradientBrush(shape))
+                {
+                    brush.CenterColor = color;
+                    brush.SurroundColors = new[] { Color.FromArgb(0, color) };
+                    graphics.FillPath(brush, shape);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && backdrop != null) backdrop.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class GroupedSettingsTable : TableLayoutPanel
+    {
+        public GroupedSettingsTable() { DoubleBuffered = true; BackColor = Color.Transparent; }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            base.OnPaintBackground(e);
+            if (Width < 2 || Height < 2) return;
+            Theme.PaintGlass(e.Graphics, ClientRectangle, 21);
             int y = Padding.Top; int[] heights = GetRowHeights();
-            using (var line = new Pen(Theme.Border)) for (int row = 0; row + 1 < heights.Length; row++)
+            using (var line = new Pen(Theme.IsGlass ? Color.FromArgb(115, Theme.Border) : Theme.Border)) for (int row = 0; row + 1 < heights.Length; row++)
             { y += heights[row]; e.Graphics.DrawLine(line, Padding.Left, y, Width - Padding.Right, y); }
         }
     }
     public sealed class BorderPanel : Panel
     {
-        public BorderPanel() { DoubleBuffered = true; }
+        internal bool Highlighted { get; set; }
+        internal bool NavigationPane { get; set; }
+        internal bool PaintSurface { get; set; }
+        public BorderPanel() { PaintSurface = true; DoubleBuffered = true; BackColor = Color.Transparent; SetStyle(ControlStyles.ResizeRedraw, true); }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.ParentBackground(Parent));
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Width - 1, Height - 1), 14))
-            using (var brush = new SolidBrush(BackColor)) e.Graphics.FillPath(brush, path);
+            base.OnPaintBackground(e);
+            if (!PaintSurface) return;
+            if (!Theme.IsGlass && NavigationPane)
+            {
+                e.Graphics.Clear(Theme.Navigation);
+                return;
+            }
+            Theme.PaintGlass(e.Graphics, ClientRectangle, 22, Highlighted);
+        }
+    }
+    internal sealed class TrackArtwork : Control
+    {
+        private readonly Font musicFont;
+        public TrackArtwork(float size)
+        {
+            musicFont = new Font("Segoe MDL2 Assets", size);
+            TabStop = false;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
-            using (var pen = new Pen(Theme.Border))
-            using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Math.Max(1, Width - 1), Math.Max(1, Height - 1)), 14)) e.Graphics.DrawPath(pen, path);
+            var g = e.Graphics;
+            if (Width < 2 || Height < 2) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var area = new RectangleF(.5f, .5f, Width - 1, Height - 1);
+            Color top = Theme.IsDaylight ? Color.FromArgb(93, 171, 245) : Color.FromArgb(64, 103, 190);
+            Color bottom = Theme.IsDaylight ? Color.FromArgb(117, 94, 207) : Color.FromArgb(85, 47, 148);
+            using (var tile = Theme.RoundPath(area, Width * .21f))
+            using (var tint = new LinearGradientBrush(area, top, bottom, 61f))
+            using (var sheen = new Pen(Color.FromArgb(130, Color.White)))
+            {
+                g.FillPath(tint, tile);
+                g.DrawPath(sheen, tile);
+                var state = g.Save();
+                g.SetClip(tile);
+                using (var orbit = new Pen(Color.FromArgb(42, Color.White), 1.1f))
+                    for (int inset = 0; inset < Width; inset += Math.Max(1, Width / 11))
+                        g.DrawEllipse(orbit, Width * .25f, inset - Height * .55f, Width * 1.1f, Height * .88f);
+                g.Restore(state);
+                TextRenderer.DrawText(g, "\uE8D6", musicFont, ClientRectangle, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) musicFont.Dispose();
+            base.Dispose(disposing);
         }
     }
+
+    internal sealed class RecordSleeve : Control
+    {
+        public RecordSleeve() { DoubleBuffered = true; SetStyle(ControlStyles.SupportsTransparentBackColor, true); BackColor = Color.Transparent; TabStop = false; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.ScaleTransform(Width / 150f, Height / 150f);
+            using (var shape = Theme.RoundPath(new RectangleF(0, 0, 150, 150), 8))
+            using (var paper = new SolidBrush(Color.FromArgb(218, 222, 181)))
+            {
+                g.FillPath(paper, shape);
+                g.SetClip(shape);
+            }
+            using (var sleeve = new SolidBrush(Color.FromArgb(153, 179, 139)))
+                g.FillPolygon(sleeve, new[] { new Point(0, 12), new Point(142, 150), new Point(0, 150) });
+            using (var disc = new SolidBrush(Color.FromArgb(30, 51, 43))) g.FillEllipse(disc, 25, -14, 160, 160);
+            using (var grooves = new Pen(Color.FromArgb(75, 99, 77), .9f))
+                for (int inset = 5; inset <= 48; inset += 4) g.DrawEllipse(grooves, 25 + inset, -14 + inset, 160 - inset * 2, 160 - inset * 2);
+            using (var label = new SolidBrush(Color.FromArgb(225, 151, 107))) g.FillEllipse(label, 78, 39, 54, 54);
+            using (var center = new SolidBrush(Color.FromArgb(38, 52, 44))) g.FillEllipse(center, 101, 62, 8, 8);
+            using (var stripe = new Pen(Color.FromArgb(65, 98, 72), 1.5f))
+                for (int i = 0; i < 4; i++) g.DrawLine(stripe, -3, 106 + i * 6, 43 - i * 6, 152);
+        }
+    }
+
     public sealed class RoundedButton : Button
     {
         private bool hover, down;
         public bool NavigationButton;
         public string NavigationSymbol;
-        public Color NavigationTint;
+        private Font navigationFont;
         public bool Selected;
         public bool NotificationDot;
         public bool ShowColorSample;
@@ -344,22 +519,38 @@ namespace MusicBar
         protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.ParentBackground(Parent));e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Theme.IsGlass && Parent != null)
+            {
+                var parentArea = new Rectangle(Left, Top, Width, Height);
+                var state = e.Graphics.Save();
+                e.Graphics.TranslateTransform(-Left, -Top);
+                using (var paint = new PaintEventArgs(e.Graphics, parentArea)) InvokePaintBackground(Parent, paint);
+                e.Graphics.Restore(state);
+            }
+            else e.Graphics.Clear(Theme.ParentBackground(Parent));
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Color background = down ? FlatAppearance.MouseDownBackColor : hover ? FlatAppearance.MouseOverBackColor : BackColor;
-            if (NavigationButton) background = Selected ? Theme.AccentSurface : hover ? Theme.Input : Theme.Navigation;
+            if (NavigationButton) background = Selected ? Theme.AccentSurface : hover ? Theme.Input : Theme.IsGlass ? Color.Transparent : Theme.Navigation;
             if (!Enabled) background = Theme.Surface;
-            using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Math.Max(1, Width - 1), Math.Max(1, Height - 1)), 9))
+            using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Math.Max(1, Width - 1), Math.Max(1, Height - 1)), Theme.IsGlass ? Height / 2f : 9))
             {
                 using (var brush = new SolidBrush(background)) e.Graphics.FillPath(brush, path);
-                if (!NavigationButton) using (var pen = new Pen(Enabled ? FlatAppearance.BorderColor : Theme.Border)) e.Graphics.DrawPath(pen, path);
+                if (!NavigationButton || (Theme.IsGlass && Selected))
+                    using (var pen = new Pen(NavigationButton ? Color.FromArgb(115, Color.White) : Enabled ? FlatAppearance.BorderColor : Theme.Border)) e.Graphics.DrawPath(pen, path);
             }
             if (NavigationButton && NavigationSymbol != null)
             {
                 int side = Math.Max(16, (int)(Height * .6)), x = Math.Max(5, (Padding.Left - side) / 2);
                 var tile = new Rectangle(x, (Height - side) / 2, side, side);
-                using (var icon = Theme.RoundPath(tile, side * .28f))
-                using (var tint = new SolidBrush(NavigationTint)) e.Graphics.FillPath(tint, icon);
-                TextRenderer.DrawText(e.Graphics, NavigationSymbol, Font, tile, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                if (navigationFont == null) navigationFont = new Font("Segoe MDL2 Assets", 12);
+                if (Theme.IsGlass)
+                {
+                    tile.Inflate(2, 2);
+                    using (var tileShape = Theme.RoundPath(tile, 8))
+                    using (var iconFill = new SolidBrush(Selected ? Theme.Input : Theme.AccentSurface))
+                        e.Graphics.FillPath(iconFill, tileShape);
+                }
+                TextRenderer.DrawText(e.Graphics, NavigationSymbol, navigationFont, tile, Theme.IsGlass ? Theme.Accent : ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
             var bounds = new Rectangle(Padding.Left, Padding.Top, Math.Max(1, Width - Padding.Horizontal), Math.Max(1, Height - Padding.Vertical));
             if (ShowColorSample)
@@ -375,6 +566,11 @@ namespace MusicBar
             TextRenderer.DrawText(e.Graphics, Text, Font, bounds, Enabled ? ForeColor : Theme.Muted, flags);
             if (NotificationDot) using (var brush = new SolidBrush(Color.FromArgb(255, 105, 105))) e.Graphics.FillEllipse(brush, Width - 14, 6, 7, 7);
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -4, -4), ForeColor, background);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && navigationFont != null) navigationFont.Dispose();
+            base.Dispose(disposing);
         }
     }
     public sealed class DownloadProgress : Control
@@ -430,17 +626,26 @@ namespace MusicBar
     public sealed class SwitchCheckBox : CheckBox
     {
         public SwitchCheckBox() { SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true); }
-        protected override void OnParentChanged(EventArgs e) { base.OnParentChanged(e); BackColor = Theme.ParentBackground(Parent); }
         public override Size GetPreferredSize(Size proposedSize) { var text = TextRenderer.MeasureText(Text, Font); return new Size(text.Width + 55, Math.Max(30, text.Height + 8)); }
         protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
-        protected override void OnPaintBackground(PaintEventArgs e) { e.Graphics.Clear(Theme.ParentBackground(Parent)); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Theme.ParentBackground(Parent));
+            if (Parent is BorderPanel || Parent is GroupedSettingsTable)
+            {
+                var state = e.Graphics.Save();
+                e.Graphics.TranslateTransform(-Left, -Top);
+                using (var paint = new PaintEventArgs(e.Graphics, Bounds)) InvokePaintBackground(Parent, paint);
+                e.Graphics.Restore(state);
+            }
+            else
+            {
+                e.Graphics.Clear(Theme.ParentBackground(Parent));
+            }
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            float scale = Font.SizeInPoints / 10f, width = 36 * scale, height = 20 * scale, top = (Height - height) / 2;
+            float scale = e.Graphics.DpiX / 96f, width = (Theme.IsGlass ? 38 : 36) * scale, height = (Theme.IsGlass ? 22 : 20) * scale, top = (Height - height) / 2;
+            Color on = Theme.IsGlass ? (Theme.IsDaylight ? Color.FromArgb(38, 153, 94) : Color.FromArgb(54, 177, 114)) : Color.FromArgb(48, 165, 94);
             using (var path = Theme.RoundPath(new RectangleF(0, top, width, height), height / 2))
-            using (var brush = new SolidBrush(Checked ? Color.FromArgb(48, 165, 94) : Theme.Border)) e.Graphics.FillPath(brush, path);
+            using (var brush = new SolidBrush(Checked && Enabled ? on : Theme.Border)) e.Graphics.FillPath(brush, path);
             using (var brush = new SolidBrush(Color.White)) e.Graphics.FillEllipse(brush, Checked ? width - height + 3 * scale : 3 * scale, top + 3 * scale, height - 6 * scale, height - 6 * scale);
             TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle((int)(width + 12 * scale), 0, Math.Max(1, Width - (int)(width + 12 * scale)), Height), Enabled ? ForeColor : Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -1, -1));

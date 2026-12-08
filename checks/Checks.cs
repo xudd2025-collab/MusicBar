@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -23,6 +24,9 @@ namespace MusicBar
                 PersistentCacheChecks().GetAwaiter().GetResult();
                 AutomaticRetryChecks().GetAwaiter().GetResult();
                 PlatformIsolationChecks().GetAwaiter().GetResult();
+                MultilingualBodianChecks().GetAwaiter().GetResult();
+                BodianTransportLayoutChecks();
+                BodianSyncChecks();
                 DisplayAnnotationChecks();
                 string checkDirectory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "scratch", "root-checks", Guid.NewGuid().ToString("N")));
                 var store = new SettingsStore(checkDirectory);
@@ -37,6 +41,15 @@ namespace MusicBar
                 }
                 defaults.InterfaceMode = "invalid"; defaults.Normalize();
                 Check(defaults.InterfaceMode == "auto", "invalid interface mode recovers to automatic");
+                foreach (string style in new[] { "glass", "classic" })
+                {
+                    defaults.InterfaceStyle = style;
+                    defaults.InterfaceMode = "dark";
+                    Check(store.Save(defaults) && store.Load().InterfaceStyle == style && store.Load().InterfaceMode == "dark",
+                        "interface style and day/night mode persist independently: " + style);
+                }
+                defaults.InterfaceStyle = "invalid"; defaults.Normalize();
+                Check(defaults.InterfaceStyle == "glass", "invalid interface style recovers to glass");
                 File.WriteAllText(Path.Combine(store.DataDirectory, "settings.json"), "{\"FontSize\":18,\"TextColor\":\"#123456\"}");
                 var legacy = store.Load(); Check(legacy.InterfaceMode == "dark" && legacy.FontSize == 18 && legacy.TextColor == "#123456", "legacy settings keep night mode and personal lyric colors");
                 Check(defaults.MaxCharactersPerLine == 0, "existing lyrics remain unlimited until a character limit is selected");
@@ -407,6 +420,203 @@ namespace MusicBar
                     throw new InvalidOperationException("Invalid diagnostics test cleanup path.");
                 if (Directory.Exists(target)) Directory.Delete(target, true);
             }
+        }
+
+        private sealed class InternationalFixture : HttpMessageHandler
+        {
+            internal string Title, Artist;
+            internal bool SawQuery;
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                string path = request.RequestUri.AbsolutePath;
+                string body;
+                if (request.RequestUri.Host == "music.163.com") body = "{\"code\":200,\"result\":{\"songs\":[]}}";
+                else if (request.RequestUri.Host == "lrclib.net" && path == "/api/search")
+                {
+                    SawQuery = Uri.UnescapeDataString(request.RequestUri.Query.Substring(3)) == Title;
+                    body = new JavaScriptSerializer().Serialize(new[] { new { id = 17, trackName = Title,
+                        artistName = Artist, albumName = "Fixture", duration = 199 } });
+                }
+                else if (request.RequestUri.Host == "lrclib.net" && path == "/api/get/17")
+                    body = new JavaScriptSerializer().Serialize(new { id = 17, syncedLyrics = "[00:01.00]" + Title + "\n[00:04.00]" + Artist });
+                else throw new InvalidOperationException("Unexpected fixture endpoint.");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            }
+        }
+
+        private static async Task MultilingualBodianChecks()
+        {
+            Check(BodianReader.MetadataKey(" ｶﾞﾗｽ ＡＢＣ ") == "ガラス ABC" &&
+                BodianReader.MetadataKey("Cafe\u0301") == "Café", "width and combining marks normalize only for metadata comparison");
+            Check(BodianReader.ArtistKey("Ａ ／ さくら") == BodianReader.ArtistKey("A＆さくら"), "width variants and multiple performer separators agree");
+            string root = Path.Combine(Path.GetTempPath(), "MusicBar-languages-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                foreach (string title in new[] { "North Star", "夜のひかり", "별빛", "Cœur d’été", "Ночное небо", "ضوء القمر", "אור ירח", "चाँदनी", "แสงจันทร์", "雨と Moon 月" })
+                {
+                    var fixture = new InternationalFixture { Title = title, Artist = "Mira / 林" };
+                    using (var repo = new LyricRepository(Path.Combine(root, title), fixture))
+                    {
+                        var track = new MusicSnapshot { Player = MusicPlayer.Bodian, Title = title, Artist = fixture.Artist, Album = "Fixture", DurationSeconds = 199 };
+                        var lyrics = await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false);
+                        Check(fixture.SawQuery && lyrics != null && lyrics.HasTimedLyrics && lyrics.Lines[0].Text == title,
+                            "Unicode search and timed lyric preserve the original spelling: " + title);
+                        var cached = repo.FindCached(track);
+                        Check(cached != null && cached.Lines[0].Text == title, "foreign-language binding survives offline: " + title);
+                    }
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private sealed class TransportNode
+        {
+            internal readonly int Role;
+            internal readonly string Text;
+            internal readonly List<TransportNode> Children;
+            internal TransportNode(int role, string text, params TransportNode[] children)
+            { Role = role; Text = text; Children = new List<TransportNode>(children); }
+        }
+
+        private static void BodianTransportLayoutChecks()
+        {
+            foreach (string title in new[] { "Northern Lights", "天の川", "노을", "L’été", "ليلة" })
+            {
+                var text = new TransportNode(41, title);
+                var a = new TransportNode(30, "歌手 A");
+                var b = new TransportNode(30, "Artist B");
+                foreach (bool scrolling in new[] { false, true })
+                {
+                    var caption = scrolling ? new TransportNode(20, "", new TransportNode(20, "", new TransportNode(20, "", text, text))) : text;
+                    foreach (bool missingLinks in new[] { false, true })
+                    {
+                        var byline = missingLinks ? new TransportNode(20, "") :
+                            new TransportNode(20, "", new TransportNode(20, "", a, a), b);
+                        string observed, artist;
+                        BodianReader.ReadMetadata(new[] { caption, byline, new TransportNode(40, "暂停", new TransportNode(41, "control")),
+                            new TransportNode(41, "unrelated later label"), new TransportNode(51, "32%") },
+                            n => n.Role, n => n.Text, n => n.Children, out observed, out artist);
+                        Check(observed == title && artist == (missingLinks ? "" : "歌手 A / Artist B"),
+                            "Direct and nested marquee labels keep title, artist order and control isolation on every script.");
+                        var row = new MusicSnapshot { Player = MusicPlayer.Bodian, Title = title, Artist = "歌手 A&Artist B",
+                            PlatformTrackId = "912", Album = "Fixture", DurationSeconds = 211 };
+                        MusicSnapshot found = BodianReader.MatchRecording(observed, artist, new[] { row });
+                        Check(found != null && found.PlatformTrackId == "912" && found.DurationSeconds == 211 &&
+                            found.Artist == "歌手 A / Artist B", "A missing artist field can recover the verified local timeline.");
+                        var other = row.Copy(); other.Artist = "Another"; other.PlatformTrackId = "913";
+                        Check(BodianReader.MatchRecording(observed, "", new[] { row, other }) == null,
+                            "A missing artist must never select between distinct same-title recordings.");
+                        Check(BodianReader.MatchRecording(observed, "Another", new[] { row, other }).PlatformTrackId == "913",
+                            "A complete identity can locate a replayed recording below the newest entry.");
+                        Check(BodianReader.MatchRecording(observed, "Mismatch", new[] { row }) == null,
+                            "A conflicting artist cannot be replaced by a history entry.");
+                        var unrelated = row.Copy(); unrelated.Title = "Unrelated recording";
+                        Check(BodianReader.MatchRecording(observed, "", new[] { unrelated, row }) == null,
+                            "Incomplete metadata never binds an arbitrary previous recording.");
+                    }
+                }
+            }
+        }
+
+        private static void BodianSyncChecks()
+        {
+            var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            Func<double, bool, MusicSnapshot> frame = (time, playing) => new MusicSnapshot {
+                Player = MusicPlayer.Bodian, Title = "Local fixture", Artist = "Artist", DurationSeconds = 244,
+                TimestampUtc = start.AddSeconds(time), IsPlaying = playing };
+            var first = frame(0, true); BodianReader.ApplyPercent(first, 0, null, 0);
+            var repeated = frame(1.1, true); BodianReader.ApplyPercent(repeated, 0, first, 0);
+            var next = frame(1.4, true); BodianReader.ApplyPercent(next, 1, repeated, 0);
+            Check(Math.Abs(next.PositionSeconds - 1.37) < .001, "Rounded percentage transition timestamps the boundary, not the midpoint.");
+            var frozen = frame(10, true); BodianReader.ApplyPercent(frozen, 1, next, 1);
+            Check(Math.Abs(frozen.PositionAt(start.AddMinutes(1)) - 3.66) < .001, "A stalled slider cannot run beyond its reported range.");
+            var paused = frame(11, false); BodianReader.ApplyPercent(paused, 1, frozen, 1);
+            var resumed = frame(60, true); BodianReader.ApplyPercent(resumed, 1, paused, 1);
+            Check(resumed.PositionSeconds == paused.PositionSeconds, "Paused time is excluded on resume.");
+            var seek = frame(61, true); BodianReader.ApplyPercent(seek, 75, resumed, 1);
+            var back = frame(62, true); BodianReader.ApplyPercent(back, 25, seek, 75);
+            Check(seek.PositionSeconds == 183 && back.PositionSeconds == 61, "Large seeks in either direction re-anchor the clock.");
+            var changed = frame(63, true); changed.Title = "Another song"; BodianReader.ApplyPercent(changed, 26, back, 25);
+            var end = frame(64, false); BodianReader.ApplyPercent(end, 100, changed, 26);
+            Check(Math.Abs(changed.PositionSeconds - 63.44) < .001 && end.PositionSeconds == 244, "Track change and end do not borrow the previous clock.");
+
+            var staleSlider = frame(1.4, true); BodianReader.ApplyPercent(staleSlider, 3, null, 0);
+            for (int i = 1; i <= 44; i++)
+            {
+                var elapsed = frame(1.4 + i * .25, true);
+                BodianReader.ApplyPercent(elapsed, 3, staleSlider, 3, true);
+                staleSlider = elapsed;
+            }
+            Check(Math.Abs(staleSlider.PositionSeconds - 18.32) < .001,
+                "The clock advances at real time while the same audio is still playing at a frozen slider percentage.");
+            var silent = frame(12.65, true); BodianReader.ApplyPercent(silent, 3, staleSlider, 3);
+            var stillSilent = frame(14, true); BodianReader.ApplyPercent(stillSilent, 3, silent, 3);
+            Check(stillSilent.PositionSeconds == silent.PositionSeconds && stillSilent.PositionAt(start.AddMinutes(1)) == silent.PositionSeconds,
+                "Silence stops the fallback without rewinding to the frozen percentage.");
+            var refreshed = frame(14.25, true); BodianReader.ApplyPercent(refreshed, 18, stillSilent, 3);
+            Check(Math.Abs(refreshed.PositionSeconds - 43.92) < .001, "A refreshed slider reanchors the estimate.");
+            var playingAgain = frame(15.25, true); BodianReader.ApplyPercent(playingAgain, 18, refreshed, 18, true);
+            var overCap = frame(15.75, true); BodianReader.ApplyPercent(overCap, 18, playingAgain, 18, true);
+            var stopped = frame(16, false); BodianReader.ApplyPercent(stopped, 18, overCap, 18, true);
+            var continued = frame(32, true); BodianReader.ApplyPercent(continued, 18, stopped, 18, true);
+            Check(stopped.PositionSeconds > 45.14 && continued.PositionSeconds == stopped.PositionSeconds,
+                "Pausing at an estimated position and resuming cannot add paused time.");
+            var recoveredPosition = frame(32.25, true); BodianReader.ApplyPercent(recoveredPosition, 19, continued, 18);
+            Check(recoveredPosition.PositionSeconds == continued.PositionSeconds, "The slider catching up within its rounding interval does not jump.");
+            var backwards = frame(32.5, true); BodianReader.ApplyPercent(backwards, 1, continued, 18, true);
+            Check(Math.Abs(backwards.PositionSeconds - 2.44) < .001, "Seeking back takes priority over an audible fallback.");
+            var nextRecording = frame(32.5, true); nextRecording.PlatformTrackId = "2";
+            BodianReader.ApplyPercent(nextRecording, 18, continued, 18, true);
+            Check(Math.Abs(nextRecording.PositionSeconds - 43.92) < .001, "A different recording never inherits the previous estimate.");
+            var afterSleep = frame(90, true); BodianReader.ApplyPercent(afterSleep, 18, overCap, 18, true);
+            Check(Math.Abs(afterSleep.PositionSeconds - overCap.PositionSeconds - .65) < .001,
+                "A stalled reader or system sleep cannot add the whole gap to the estimate.");
+
+            const string raw = "[ml:1.0]\n[kuwo:057]\n[00:36.180]<1750,-1750>Hold <9350,5850>on\n" +
+                "[00:39.180]<0,0>等一等\n[00:39.180]<1750,-1750>次の行\n[00:42.000]<0,0>下一句\n[00:42.000]";
+            var doc = BodianLyricsReader.Parse(raw);
+            Check(doc.Lines.Count == 3 && doc.Lines[0].Words.Count == 2 && Math.Abs(doc.Lines[0].Words[1].StartSeconds - 38.08) < .0001,
+                "Octal native factors give real word onsets and leave a rest between words.");
+            Check(LrcParser.GetTranslationForLine(doc, 0) == "等一等" && LrcParser.GetTranslationForLine(doc, 1) == "下一句" &&
+                LrcParser.GetTranslationForLine(doc, 2) == "", "Native translation belongs to the preceding original even at the next original's timestamp.");
+            var store = new SettingsStore(Path.Combine(Path.GetTempPath(), "MusicBar-Bodian-" + Guid.NewGuid().ToString("N")));
+            try
+            {
+                using (var controller = new LyricController(new AppSettings { OnlineLyrics = false, HideInstrumental = false }, store))
+                {
+                    var sample = frame(0, false); sample.HasTimeline = true; sample.PositionSeconds = 36.9;
+                    controller.ApplySnapshot(sample, start);
+                    sample = sample.Copy(); sample.BodianLyrics = doc;
+                    controller.ApplySnapshot(sample, start);
+                    double hold = controller.OriginalKaraokeProgress;
+                    Check(controller.CurrentTranslation == "等一等" && hold > 0 && hold < 1 && hold == controller.TranslationKaraokeProgress,
+                        "Native lyrics arriving after the first poll load offline and translate the active line.");
+                    sample.PositionSeconds = 37.8; controller.UsePlayerClock();
+                    Check(controller.OriginalKaraokeProgress == hold && controller.TranslationKaraokeProgress == hold,
+                        "The translation remains stationary through the original's vocal rest.");
+                    sample.PositionSeconds = 36.2; controller.UsePlayerClock();
+                    Check(controller.TranslationKaraokeProgress < hold && controller.TranslationKaraokeProgress == controller.OriginalKaraokeProgress,
+                        "Seeking backwards also rewinds translated highlighting.");
+                    sample.PositionSeconds = 39.18; controller.UsePlayerClock();
+                    Check(controller.Current == "次の行" && controller.CurrentTranslation == "下一句" && controller.TranslationKaraokeProgress == 0,
+                        "A new original and its translation appear on the same frame.");
+
+                    var unchangedPercent = frame(0, true);
+                    unchangedPercent.TimestampUtc = DateTime.UtcNow.AddSeconds(-.3);
+                    unchangedPercent.BodianLyrics = doc;
+                    BodianReader.ApplyPercent(unchangedPercent, 15, null, 0);
+                    unchangedPercent.PositionSeconds = 39.05;
+                    unchangedPercent.MaximumInterpolationSeconds = 0;
+                    var estimatedRow = unchangedPercent.Copy();
+                    estimatedRow.TimestampUtc = DateTime.UtcNow;
+                    BodianReader.ApplyPercent(estimatedRow, 15, unchangedPercent, 15, true);
+                    controller.ApplySnapshot(estimatedRow, estimatedRow.TimestampUtc);
+                    Check(controller.Current == "次の行" && controller.CurrentTranslation == "下一句" &&
+                        controller.OriginalLineProgress == controller.TranslationLineProgress,
+                        "When the frozen percentage is estimated past a lyric boundary, both languages switch together.");
+                }
+            }
+            finally { if (Directory.Exists(store.DataDirectory)) Directory.Delete(store.DataDirectory, true); }
         }
 
         private static void DisplayAnnotationChecks()

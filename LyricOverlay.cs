@@ -71,6 +71,11 @@ namespace MusicBar
             }
         }
 
+        internal void FollowProgress(double fraction)
+        {
+            Offset = MaximumOffset * fraction;
+        }
+
         internal void Advance(double now, double deadline)
         {
             UpdateDeadline(deadline);
@@ -196,6 +201,7 @@ namespace MusicBar
             private float _scale;
             private bool _scrolling;
             private bool _bold;
+            private bool _rightToLeft;
             private SizeF _glyphSize;
             private float[] _characterEdges;
 
@@ -211,6 +217,7 @@ namespace MusicBar
                     float previousGlyphWidth = _glyphSize.Width;
                     if (_path != null) { _path.Dispose(); _path = null; }
                     _text = text;
+                    _rightToLeft = IsRightToLeft(text);
                     _font = fontName;
                     _pixels = pixels;
                     _height = row.Height;
@@ -241,6 +248,8 @@ namespace MusicBar
                         : family.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold
                         : family.IsStyleAvailable(FontStyle.Italic) ? FontStyle.Italic : FontStyle.Bold | FontStyle.Italic;
                     format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                    format.FormatFlags &= ~StringFormatFlags.NoFontFallback;
+                    if (_rightToLeft) format.FormatFlags |= StringFormatFlags.DirectionRightToLeft;
                     GraphicsPath path = new GraphicsPath();
                     try
                     {
@@ -279,27 +288,24 @@ namespace MusicBar
             // Glyph paths do not reliably use Windows' script font fallback.
             // Keep a capable user font, otherwise select an installed family
             // which actually covers the script before constructing its path.
+            private static bool IsRightToLeft(string text)
+            {
+                foreach (char c in text ?? "")
+                {
+                    if (!char.IsLetter(c)) continue;
+                    return c >= '\u0590' && c <= '\u08ff' || c >= '\ufb1d' && c <= '\ufdff' || c >= '\ufe70' && c <= '\ufefc';
+                }
+                return false;
+            }
+
             private static string ReadableFont(string text, string fontName, bool bold)
             {
-                string cjk = "", tibetan = "";
-                foreach (char character in text)
-                {
-                    if (character >= '\u2e80' && character <= '\u9fff') cjk += character;
-                    else if (character >= '\u0f00' && character <= '\u0fff' && !char.IsWhiteSpace(character)) tibetan += character;
-                }
-                if (tibetan.Length > 0)
-                {
-                    string required = tibetan + cjk;
-                    if (FontHasGlyphs(required, fontName, bold)) return fontName;
-                    // Himalaya ships with Windows' Tibetan support. Check each
-                    // family rather than silently substituting an absent font.
-                    foreach (string fallback in new[] { "Microsoft Himalaya", "Noto Serif Tibetan", "Noto Sans Tibetan", "Jomolhari", "Tibetan Machine Uni" })
-                        if (FontHasGlyphs(required, fallback, bold)) return fallback;
-                }
-                // Preserve the existing readable Chinese fallback and independent
-                // translation font; selecting a Tibetan family must not erase CJK.
-                if (cjk.Length == 0 || fontName == "Microsoft YaHei UI" || fontName == "等线") return fontName;
-                return FontHasGlyphs(cjk, fontName, bold) ? fontName : "Microsoft YaHei UI";
+                if (FontHasGlyphs(text, fontName, bold)) return fontName;
+                foreach (string fallback in new[] { "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic",
+                    "Nirmala UI", "Leelawadee UI", "Myanmar Text", "Microsoft Himalaya", "Noto Serif Tibetan",
+                    "Noto Sans Tibetan", "Jomolhari", "Tibetan Machine Uni", "Segoe UI Historic", "Segoe UI Symbol", "Arial Unicode MS" })
+                    if (!string.Equals(fallback, fontName, StringComparison.OrdinalIgnoreCase) && FontHasGlyphs(text, fallback, bold)) return fallback;
+                return fontName;
             }
 
             private static bool FontHasGlyphs(string text, string fontName, bool bold)
@@ -342,7 +348,8 @@ namespace MusicBar
                 {
                     // The clip stays inside the chosen safe taskbar gap, including the grip.
                     graphics.SetClip(row, CombineMode.Intersect);
-                    graphics.TranslateTransform(row.Left + padding - offset, y);
+                    float x = _rightToLeft ? row.Right - padding - _glyphSize.Width + offset : row.Left + padding - offset;
+                    graphics.TranslateTransform(x, y);
                     bool gradient = settings.ColorMode == "gradient";
                     bool fullGradient = gradient && !settings.KaraokeEnabled;
                     using (Pen outline = new Pen(Color.FromArgb(220, 10, 15, 24), outlineWidth))
@@ -360,7 +367,8 @@ namespace MusicBar
                             int index = Math.Min(_text.Length - 1, (int)character);
                             float edge = _characterEdges == null ? (float)(_glyphSize.Width * Math.Min(1, progress))
                                 : _characterEdges[index] + (float)(character - index) * (_characterEdges[index + 1] - _characterEdges[index]);
-                            graphics.SetClip(new RectangleF(-padding, -padding, edge + padding, _glyphSize.Height + padding * 2), CombineMode.Intersect);
+                            float clipLeft = _rightToLeft ? _glyphSize.Width - edge : -padding;
+                            graphics.SetClip(new RectangleF(clipLeft, -padding, edge + padding, _glyphSize.Height + padding * 2), CombineMode.Intersect);
                         }
                         // Anchor the gradient to the whole glyph path, rather than the sung
                         // clip or the visible viewport, so seeking and scrolling keep its colors.
@@ -594,8 +602,8 @@ namespace MusicBar
                 if (_playing != playing)
                 {
                     double previousTime = AnimationTime;
-                    _currentLine.Scroll.Advance(previousTime, _lineDeadline);
-                    _secondLine.Scroll.Advance(previousTime, _lineDeadline);
+                    if (!HasPlaybackProgress) _currentLine.Scroll.Advance(previousTime, _lineDeadline);
+                    if (!HasTimedTranslation) _secondLine.Scroll.Advance(previousTime, _lineDeadline);
                     if (playing) _pausedSeconds += _clock.Elapsed.TotalSeconds - _pauseStarted;
                     else _pauseStarted = _clock.Elapsed.TotalSeconds;
                     _playing = playing;
@@ -606,6 +614,7 @@ namespace MusicBar
                 if (_lineKey != key)
                 {
                     _lineKey = key;
+                    _originalProgress = _translationProgress = 0;
                     _currentLine.Scroll.Reset(now);
                     _secondLine.Scroll.Reset(now);
                     _currentLine.Scroll.UpdateDeadline(_lineDeadline);
@@ -939,6 +948,9 @@ namespace MusicBar
             _previewSecondLine.Scroll.Reset(_clock.Elapsed.TotalSeconds);
         }
 
+        private bool HasPlaybackProgress { get { return !_preview && _lineKey.Length > 0; } }
+        private bool HasTimedTranslation { get { return HasPlaybackProgress && _settings.ShowTranslation && !string.IsNullOrWhiteSpace(_translation); } }
+
         private void AnimateOverlay()
         {
             if (_disposed || !Visible || _lastLayout == null || !_settings.LongLineScroll || (!_preview && !_playing))
@@ -950,9 +962,9 @@ namespace MusicBar
             LineDrawing second = _preview ? _previewSecondLine : _secondLine;
             double now = _preview ? _clock.Elapsed.TotalSeconds : AnimationTime;
             double deadline = _preview ? double.NaN : _lineDeadline;
-            first.Scroll.Advance(now, deadline);
+            if (!HasPlaybackProgress) first.Scroll.Advance(now, deadline);
             bool twoLines = !string.IsNullOrWhiteSpace(SecondText(_preview));
-            if (twoLines) second.Scroll.Advance(now, deadline);
+            if (twoLines && !HasTimedTranslation) second.Scroll.Advance(now, deadline);
             bool moved = Math.Abs(first.Scroll.Offset - first.PaintedOffset) > .05
                 || (twoLines && Math.Abs(second.Scroll.Offset - second.PaintedOffset) > .05);
             if (moved && !PaintLayout(_lastLayout)) return;
@@ -968,8 +980,8 @@ namespace MusicBar
             }
             LineDrawing first = _preview ? _previewCurrentLine : _currentLine;
             LineDrawing second = _preview ? _previewSecondLine : _secondLine;
-            double next = first.Scroll.NextWakeSeconds;
-            if (!string.IsNullOrWhiteSpace(SecondText(_preview))) next = Math.Min(next, second.Scroll.NextWakeSeconds);
+            double next = HasPlaybackProgress ? double.PositiveInfinity : first.Scroll.NextWakeSeconds;
+            if (!HasTimedTranslation && !string.IsNullOrWhiteSpace(SecondText(_preview))) next = Math.Min(next, second.Scroll.NextWakeSeconds);
             if (double.IsInfinity(next)) { _animationTimer.Stop(); return; }
             // Holds need one wakeup; only visible movement is painted at 30 frames per second.
             _animationTimer.Interval = Math.Max(33, Math.Min(1200, (int)Math.Ceiling(next * 1000)));
@@ -1108,7 +1120,8 @@ namespace MusicBar
                 pixels = Math.Max(5, pixels);
                 RectangleF firstRow = new RectangleF(leftMargin, verticalMargin, lyricWidth, rowHeight);
                 first.Prepare(current, _settings, pixels, firstRow, scale, now);
-                if (!stationary) first.Scroll.Advance(now, deadline);
+                if (!preview && HasPlaybackProgress) first.Scroll.FollowProgress(originalSegment.Progress);
+                else if (!stationary) first.Scroll.Advance(now, deadline);
                 bool karaoke = _settings.KaraokeEnabled && (preview || _lineKey.Length > 0);
                 double originalProgress = karaoke ? originalSegment.Progress : 0;
                 first.Draw(graphics, _settings.Brightened(_settings.Foreground), _settings.Brightened(_settings.Highlight), _settings.Brightened(_settings.HighlightEnd), originalProgress, firstRow, scale, _settings, stationary);
@@ -1117,8 +1130,9 @@ namespace MusicBar
                     RectangleF secondRow = new RectangleF(leftMargin, verticalMargin + rowHeight + rowGap, lyricWidth, rowHeight);
                     string secondFont = translated && _settings.TranslationFontFamily.Length > 0 ? _settings.TranslationFontFamily : _settings.FontFamily;
                     second.Prepare(next, _settings, pixels, secondRow, scale, now, secondFont);
-                    if (!stationary) second.Scroll.Advance(now, deadline);
-                    double translatedProgress = karaoke && translated ? secondSegment.Progress : 0;
+                    if (!preview && HasTimedTranslation) second.Scroll.FollowProgress(originalSegment.Progress);
+                    else if (!stationary) second.Scroll.Advance(now, deadline);
+                    double translatedProgress = karaoke && translated ? originalSegment.Progress : 0;
                     second.Draw(graphics, _settings.Brightened(translated ? _settings.TranslationForeground : _settings.Foreground),
                         _settings.Brightened(translated ? _settings.TranslationHighlight : _settings.Highlight),
                         _settings.Brightened(translated ? _settings.TranslationHighlightEnd : _settings.HighlightEnd),
