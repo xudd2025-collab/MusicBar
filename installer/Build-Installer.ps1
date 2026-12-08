@@ -76,53 +76,18 @@ $installerName = "MusicBar-Setup-$version.exe"
 $installerPath = Join-Path $distPath $installerName
 if ($LocalSigned) {
     Assert-MusicBarLocalSignature $installerPath $cert.Thumbprint
-    $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-    if (-not (Test-Path -LiteralPath (Join-Path $framework 'csc.exe'))) {
-        $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
-    }
-    $compiler = Join-Path $framework 'csc.exe'
+    # One signed installer serves both the public download and the existing updater.
     $launcherPath = Join-Path $distPath "MusicBar-Install-$version.exe"
-    $launcherBuild = Join-Path $distPath ('launcher-' + [Guid]::NewGuid().ToString('N'))
-    [IO.Directory]::CreateDirectory($launcherBuild) | Out-Null
-    $compressedInstaller = Join-Path $launcherBuild 'Setup.gz'
-    $hashFile = Join-Path $launcherBuild 'Setup.sha256'
-    $unsignedLauncher = Join-Path $launcherBuild (Split-Path -Leaf $launcherPath)
-    try {
-        $file = [IO.File]::Create($compressedInstaller)
-        try {
-            $gzip = [IO.Compression.GZipStream]::new($file, [IO.Compression.CompressionMode]::Compress)
-            try {
-                $source = [IO.File]::OpenRead($installerPath)
-                try { $source.CopyTo($gzip) } finally { $source.Dispose() }
-            } finally { $gzip.Dispose() }
-        } finally { $file.Dispose() }
-        (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash | Set-Content -LiteralPath $hashFile -Encoding ascii
-        $launcherArgs = @('/nologo','/target:winexe','/platform:anycpu','/optimize+','/utf8output','/r:System.Windows.Forms.dll',
-            "/out:$unsignedLauncher", ('/win32manifest:' + (Join-Path $projectDirectory 'app.manifest')),
-            ('/win32icon:' + (Join-Path $projectDirectory 'assets\MusicBar.ico')),
-            "/resource:$certificatePath,MusicBar.Certificate.cer",
-            "/resource:$compressedInstaller,MusicBar.Setup.gz", "/resource:$hashFile,MusicBar.Setup.sha256")
-        & $compiler @launcherArgs (Join-Path $projectDirectory 'AssemblyInfo.cs') (Join-Path $PSScriptRoot 'CertificateFirstLauncher.cs')
-        if ($LASTEXITCODE -ne 0) { throw '单文件安装启动器编译失败。' }
-        & $signScript -Path $unsignedLauncher -Thumbprint $cert.Thumbprint
-        Move-Item -LiteralPath $unsignedLauncher -Destination $launcherPath -Force
-    } finally {
-        foreach ($launcherFile in @($compressedInstaller, $hashFile, $unsignedLauncher)) {
-            if (Test-Path -LiteralPath $launcherFile) { Remove-Item -LiteralPath $launcherFile -Force }
-        }
-        [IO.Directory]::Delete($launcherBuild)
-    }
-    # Existing updaters require the Setup filename. Keep the certificate-first
-    # launcher for updates separate from the inner Inno Setup executable.
+    Copy-Item -LiteralPath $installerPath -Destination $launcherPath -Force
     $updatePath = Join-Path $distPath 'update'
     New-Item -ItemType Directory -Path $updatePath -Force | Out-Null
     $updateInstallerPath = Join-Path $updatePath $installerName
-    Copy-Item -LiteralPath $launcherPath -Destination $updateInstallerPath -Force
+    Copy-Item -LiteralPath $installerPath -Destination $updateInstallerPath -Force
     $checksums = foreach ($asset in @($installerPath,$portablePath,$certificatePath,$launcherPath)) { '{0}  {1}' -f (Get-FileHash -LiteralPath $asset).Hash, (Split-Path -Leaf $asset) }
     $checksums | Set-Content -LiteralPath (Join-Path $distPath 'SHA256SUMS.txt') -Encoding ascii
     Write-Output "Local installer: $installerPath"
     Write-Output "Local portable: $portablePath"
-    Write-Output "Certificate-first launcher: $launcherPath"
+    Write-Output "Certificate-first installer: $launcherPath"
     Write-Output "Certificate-first updater: $updateInstallerPath"
     return
 }
@@ -130,7 +95,7 @@ if ($Signed) { Assert-MusicBarSignature $installerPath $env:SIGNING_PUBLISHER }
 $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $baseUrl = "https://github.com/$repository/releases/download/v$version"
 $releaseNotes = '查看发布页面了解本次更新内容。'
-$changelog = Get-Content -LiteralPath (Join-Path $projectDirectory 'CHANGELOG.md') -Raw
+$changelog = Get-Content -LiteralPath (Join-Path $projectDirectory 'CHANGELOG.md') -Raw -Encoding UTF8
 $section = [regex]::Match($changelog, '(?ms)^##\s+' + [regex]::Escape($version) + '[^\r\n]*\r?\n(?<notes>.*?)(?=^##\s|\z)')
 if ($section.Success -and $section.Groups['notes'].Value.Trim().Length -gt 0) { $releaseNotes = $section.Groups['notes'].Value.Trim() }
 $manifest = [ordered]@{

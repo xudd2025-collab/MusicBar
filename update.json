@@ -1,16 +1,16 @@
 {
   "version": "1.0.33",
-  "build": 2,
-  "notes": "新增功能\n\n- 波点音乐接入。可读取 Windows 客户端播放进度、本机歌词和配套译文。本机缺少歌词时，开启在线匹配可尝试查找同一录音。\n- iOS 玻璃界面。在「常规设置 → 界面外观」切换原版或 iOS 玻璃。两套界面都支持白天、夜晚与自动切换。\n- 本次版本更新。升级成功后首次打开 MusicBar，会自动进入「软件更新」查看本次变更，以后也可从侧栏回看。\n- 同版本更新检测。软件更新页显示构建号，版本号相同也能检测到较新的构建。\n- 单文件安装。首次使用时在 Windows 向导中确认证书，随后自动解压、验签并打开安装向导。\n\nBug 修复\n\n- 修复更新说明被截断和显示 Markdown 符号的问题，可滚动查看完整内容，新增功能和修复排在安装说明前面。\n- 修复旧版只能检测到 v1.0.29 的问题。软件内升级会沿用当前安装目录与设置。\n- 修复同版本构建重新发布后，旧校验缓存导致下载失败的问题。\n- 更新下载优先直连 GitHub 接口。发行文件链接超时或镜像校验失败时，自动尝试其他线路。\n- 修复按 F1 后设置窗口偶尔被其他应用挡住的问题，按住只触发一次。\n- 修复波点退到后台、停留在普通播放页或切到大歌词页时，歌词卡在同一句、上一首或只显示歌名的问题。\n- 改进含不同语言和文字的歌名、艺人及合唱曲目的识别，避免给同名的不同录音套用歌词。\n- 修复部分歌曲歌词跑得过快、译文提前切换和配套译文漏配。原文和译文随同一句的播放进度切换。\n\n安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
+  "build": 3,
+  "notes": "### 新增功能\r\n\r\n- **波点音乐接入**。可读取 Windows 客户端播放进度、本机歌词和配套译文。本机缺少歌词时，开启在线匹配可尝试查找同一录音。\r\n- **iOS 玻璃界面**。在「常规设置 → 界面外观」切换原版或 iOS 玻璃。两套界面都支持白天、夜晚与自动切换。\r\n- **本次版本更新**。升级成功后首次打开 MusicBar，会自动进入「软件更新」查看本次变更，以后也可从侧栏回看。\r\n- **同版本更新检测**。软件更新页显示构建号，版本号相同也能检测到较新的构建。\r\n- **单文件安装**。首次使用时在 Windows 向导中确认证书，随后自动解压、验签并打开安装向导。\r\n- **卸载时可选择保留应用数据**。选择「是」会删除设置、歌词缓存、本地歌词绑定和日志。选择「否」会保留这些数据，并在卸载后打开安装目录。\r\n\r\n### Bug 修复\r\n\r\n- 修复更新说明被截断和显示 Markdown 符号的问题，可滚动查看完整内容，新增功能和修复排在安装说明前面。\r\n- 修复旧版只能检测到 v1.0.29 的问题。软件内升级会沿用当前安装目录与设置。\r\n- 修复同版本构建重新发布后，旧校验缓存导致下载失败的问题。\r\n- 修复按 F1 后设置窗口偶尔被其他应用挡住的问题，按住只触发一次。\r\n- 修复波点退到后台、停留在普通播放页或切到大歌词页时，歌词卡在同一句、上一首或只显示歌名的问题。\r\n- 改进含不同语言和文字的歌名、艺人及合唱曲目的识别，避免给同名的不同录音套用歌词。\r\n- 修复部分歌曲歌词跑得过快、译文提前切换和配套译文漏配。原文和译文随同一句的播放进度切换。\r\n- 更新下载优先直连 GitHub 接口。发行文件链接超时或镜像校验失败时，自动尝试其他线路。\r\n- 修复卸载后 MusicBar 仍在任务栏显示的问题。卸载前会关闭从当前安装目录启动的程序。\r\n\r\n### 安装方式\r\n\r\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
   "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.33",
   "installer": {
     "name": "MusicBar-Setup-1.0.33.exe",
-    "sha256": "96083146d4933646fffab31dbcc3192dc67006d9969d7acf60905d4ebeabf2c0",
+    "sha256": "dbe394859af11be696c240fa9ae068d6df5ccd4dcaf4f77a3c196802eaf17d9a",
     "urls": [
-      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.33/MusicBar-Setup-1.0.33.exe?build=2",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.33/build-2/MusicBar-Setup-1.0.33.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/build-2/MusicBar-Setup-1.0.33.exe",
-      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/build-2/MusicBar-Setup-1.0.33.exe",
+      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.33/MusicBar-Setup-1.0.33.exe?build=3",
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.33/build-3/MusicBar-Setup-1.0.33.exe",
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/build-3/MusicBar-Setup-1.0.33.exe",
+      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.33/build-3/MusicBar-Setup-1.0.33.exe",
       "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.33/MusicBar-Setup-1.0.33.exe"
     ]
   }

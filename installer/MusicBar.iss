@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #define AppVersion "1.0.33"
 #endif
 #ifndef PackageVersion
@@ -73,11 +73,18 @@ Name: "{autodesktop}\MusicBar"; Filename: "{app}\MusicBar.exe"; IconFilename: "{
 Filename: "{app}\MusicBar.exe"; Description: "启动 MusicBar"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  EventModifyState = $0002;
+  ProcessTerminate = $0001;
+  ProcessQueryLimitedInformation = $1000;
+  Synchronize = $00100000;
+  BytesPerProcessId = 4;
+  OrdinalEqual = 2;
+  WaitObject = 0;
+
 var
   UpdatingExistingInstallation: Boolean;
-#ifdef LocalCertificatePath
-  CertificatePage: TWizardPage;
-#endif
+  RemoveApplicationData, RevealInstallationFolder: Boolean;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -88,63 +95,71 @@ begin
 end;
 
 #ifdef LocalCertificatePath
-procedure OpenCertificate(Sender: TObject);
-var
-  CertificateFile: String;
-  ErrorCode: Integer;
-begin
-  try
-    CertificateFile := ExpandConstant('{tmp}\MusicBar-Local.cer');
-    if not FileExists(CertificateFile) then
-      ExtractTemporaryFile('MusicBar-Local.cer');
-    if CompareText(GetSHA256OfFile(CertificateFile), '{#LocalCertificateHash}') <> 0 then
-      RaiseException('证书文件的 SHA-256 校验值不匹配。');
-    if not ShellExec('open', CertificateFile, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
-      RaiseException(SysErrorMessage(ErrorCode));
-  except
-    MsgBox('无法打开签名证书。你仍可以继续安装。' + #13#10 + GetExceptionMessage, mbError, MB_OK);
+type
+  TCertificateImportSource = record
+    Size, SubjectChoice: Cardinal;
+    CertificateContext: THandle;
+    Flags: Cardinal;
+    Password: THandle;
   end;
-end;
 
-procedure InitializeWizard();
-var
-  Instructions: TNewStaticText;
-  OpenButton: TNewButton;
-begin
-  if WizardSilent then
-    Exit;
-  CertificatePage := CreateCustomPage(wpWelcome, '签名证书', '你可以先查看并安装证书，再继续安装 MusicBar。');
-  Instructions := TNewStaticText.Create(CertificatePage);
-  Instructions.Parent := CertificatePage.Surface;
-  Instructions.AutoSize := False;
-  Instructions.WordWrap := True;
-  Instructions.Width := CertificatePage.SurfaceWidth;
-  Instructions.Caption := '此安装包使用 MusicBar 的自签名证书。请先确认安装包来源。' + #13#10#13#10 +
-    '打开证书后，如需信任，请点击「安装证书」，依次选择「当前用户」「将所有的证书放入下列存储」和「受信任的根证书颁发机构」，并在 Windows 的提示中确认。' + #13#10#13#10 +
-    '指纹（SHA-1）：{#LocalCertificateThumbprint}' + #13#10#13#10 +
-    '点击「下一步」可继续安装，也可以跳过证书导入。';
-  Instructions.AdjustHeight;
+function OpenCertificateStore(Provider: THandle; Name: String): THandle;
+  external 'CertOpenSystemStoreW@crypt32.dll stdcall setuponly';
+function CloseCertificateStore(Store: THandle; Flags: Cardinal): Integer;
+  external 'CertCloseStore@crypt32.dll stdcall setuponly';
+function CreateCertificateContext(Encoding: Cardinal; Data: AnsiString; Size: Cardinal): THandle;
+  external 'CertCreateCertificateContext@crypt32.dll stdcall setuponly';
+function FreeCertificateContext(Context: THandle): Integer;
+  external 'CertFreeCertificateContext@crypt32.dll stdcall setuponly';
+function ShowCertificateImport(Flags: Cardinal; Parent: THandle; Title: String;
+  var Source: TCertificateImportSource; Store: THandle): Integer;
+  external 'CryptUIWizImport@cryptui.dll stdcall setuponly';
 
-  OpenButton := TNewButton.Create(CertificatePage);
-  OpenButton.Parent := CertificatePage.Surface;
-  OpenButton.Caption := '打开签名证书';
-  OpenButton.Top := Instructions.Top + Instructions.Height + ScaleY(12);
-  OpenButton.Width := ScaleX(136);
-  OpenButton.Height := ScaleY(25);
-  OpenButton.OnClick := @OpenCertificate;
-end;
-
-function ShouldSkipPage(PageID: Integer): Boolean;
+function ReleaseCertificateTrusted(): Boolean;
 var
   RegistryPath: String;
 begin
+  RegistryPath := 'Software\Microsoft\SystemCertificates\Root\Certificates\{#LocalCertificateThumbprint}';
+  Result := RegValueExists(HKCU, RegistryPath, 'Blob') or RegValueExists(HKLM, RegistryPath, 'Blob');
+end;
+
+function ConfirmReleaseCertificate(): Boolean;
+var
+  CertificateFile: String;
+  CertificateBytes: AnsiString;
+  Source: TCertificateImportSource;
+  Store: THandle;
+begin
   Result := False;
-  if WizardSilent then
-    Exit;
-  if PageID = CertificatePage.ID then
-  begin
-    RegistryPath := 'Software\Microsoft\SystemCertificates\Root\Certificates\{#LocalCertificateThumbprint}';
-    Result := RegValueExists(HKCU, RegistryPath, 'Blob') or RegValueExists(HKLM, RegistryPath, 'Blob');
+  ExtractTemporaryFile('MusicBar-Local.cer');
+  CertificateFile := ExpandConstant('{tmp}\MusicBar-Local.cer');
+  if (CompareText(GetSHA256OfFile(CertificateFile), '{#LocalCertificateHash}') <> 0) or
+    not LoadStringFromFile(CertificateFile, CertificateBytes) then
+    RaiseException('无法读取或验证内置的 MusicBar 证书。');
+
+  Source.CertificateContext := CreateCertificateContext(1, CertificateBytes, Length(CertificateBytes));
+  if Source.CertificateContext = 0 then
+    RaiseException('无法加载 MusicBar 证书。');
+  try
+    Store := OpenCertificateStore(0, 'ROOT');
+    if Store = 0 then
+      RaiseException('无法打开当前用户的证书存储。');
+    try
+      Source.Size := SizeOf(Source);
+      Source.SubjectChoice := 2; { CRYPTUI_WIZ_IMPORT_SUBJECT_CERT_CONTEXT }
+      Source.Flags := 0;
+      Source.Password := 0;
+      { Keep destination fixed to the current user's Root store and accept certificates only. }
+      Log('Opening Windows certificate import before the MusicBar installation wizard.');
+      ShowCertificateImport($00030000, 0, 'MusicBar 签名证书 · 当前用户', Source, Store);
+      Result := ReleaseCertificateTrusted();
+      if not Result then
+        Log('The certificate was not imported. Setup will exit.');
+    finally
+      CloseCertificateStore(Store, 0);
+    end;
+  finally
+    FreeCertificateContext(Source.CertificateContext);
   end;
 end;
 #endif
@@ -155,14 +170,148 @@ begin
   Result := RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release) and (Release >= 528040);
   if not Result then
     MsgBox('MusicBar 需要 .NET Framework 4.8。请安装后重新运行安装程序。' + #13#10 + 'https://dotnet.microsoft.com/download/dotnet-framework/net48', mbInformation, MB_OK);
+#ifdef LocalCertificatePath
+  if Result and not WizardSilent and not ReleaseCertificateTrusted() then
+    Result := ConfirmReleaseCertificate();
+#endif
+end;
+
+function OpenMusicBarEvent(Access: Cardinal; InheritHandle: Integer; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall uninstallonly';
+function SetMusicBarEvent(Handle: THandle): Integer;
+  external 'SetEvent@kernel32.dll stdcall uninstallonly';
+function CloseMusicBarHandle(Handle: THandle): Integer;
+  external 'CloseHandle@kernel32.dll stdcall uninstallonly';
+function ListProcesses(var FirstId: Cardinal; BufferBytes: Cardinal; var BytesWritten: Cardinal): Integer;
+  external 'K32EnumProcesses@kernel32.dll stdcall uninstallonly';
+function OpenMusicBarProcess(Access: Cardinal; InheritHandle: Integer; ProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall uninstallonly';
+function ReadProcessPath(Process: THandle; Flags: Cardinal; Buffer: String; var Characters: Cardinal): Integer;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall uninstallonly';
+function CompareProcessPaths(Left: String; LeftLength: Integer; Right: String; RightLength: Integer; IgnoreCase: Integer): Integer;
+  external 'CompareStringOrdinal@kernel32.dll stdcall uninstallonly';
+function WaitForMusicBar(Handle: THandle; Timeout: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall uninstallonly';
+function TerminateMusicBar(Handle: THandle; ExitCode: Cardinal): Integer;
+  external 'TerminateProcess@kernel32.dll stdcall uninstallonly';
+
+function StopMusicBarProcess(Process: THandle; ProcessId: Cardinal): Boolean;
+var
+  EventName: String;
+  Signal, TerminableProcess: THandle;
+  Attempt: Integer;
+begin
+  Result := False;
+  EventName := 'Local\MusicBarUninstall-' + IntToStr(ProcessId);
+  { Allow a process that is still starting to create its exit event. }
+  for Attempt := 1 to 5 do
+  begin
+    if WaitForMusicBar(Process, 100) = WaitObject then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Signal := OpenMusicBarEvent(EventModifyState, 0, EventName);
+    if Signal <> 0 then
+    begin
+      try
+        if (SetMusicBarEvent(Signal) <> 0) and (WaitForMusicBar(Process, 8000) = WaitObject) then
+        begin
+          Log('MusicBar exited normally.');
+          Result := True;
+          Exit;
+        end;
+      finally
+        CloseMusicBarHandle(Signal);
+      end;
+      Break;
+    end;
+  end;
+
+  { Older builds have no exit event. Keep the original handle open while reopening
+    the same process with terminate access, so Windows cannot reuse its process ID. }
+  TerminableProcess := OpenMusicBarProcess(ProcessTerminate, 0, ProcessId);
+  if TerminableProcess <> 0 then
+  try
+    Log('MusicBar did not acknowledge the exit request; ending the verified process.');
+    TerminateMusicBar(TerminableProcess, 0);
+  finally
+    CloseMusicBarHandle(TerminableProcess);
+  end;
+  Result := WaitForMusicBar(Process, 5000) = WaitObject;
+end;
+
+function StopInstalledMusicBar(const Executable: String): Boolean;
+var
+  ProcessIds: array of Cardinal;
+  BytesWritten, BufferBytes, PathLength: Cardinal;
+  Index, Capacity: Integer;
+  Process: THandle;
+  ProcessPath: String;
+begin
+  Result := False;
+  Capacity := 256;
+  repeat
+    SetArrayLength(ProcessIds, Capacity);
+    BufferBytes := Capacity * BytesPerProcessId;
+    if ListProcesses(ProcessIds[0], BufferBytes, BytesWritten) = 0 then Exit;
+    Capacity := Capacity * 2;
+  until BytesWritten < BufferBytes;
+
+  for Index := 0 to (BytesWritten div BytesPerProcessId) - 1 do
+  begin
+    Process := OpenMusicBarProcess(ProcessQueryLimitedInformation or Synchronize, 0, ProcessIds[Index]);
+    if Process <> 0 then
+    try
+      PathLength := 32768;
+      SetLength(ProcessPath, PathLength);
+      if ReadProcessPath(Process, 0, ProcessPath, PathLength) <> 0 then
+        if CompareProcessPaths(ProcessPath, PathLength, Executable, Length(Executable), 1) = OrdinalEqual then
+        begin
+          Log('Closing installed MusicBar before uninstall: ' + Executable);
+          if not StopMusicBarProcess(Process, ProcessIds[Index]) then Exit;
+        end;
+    finally
+      CloseMusicBarHandle(Process);
+    end;
+  end;
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var StartupCommand, Expected: String;
+var StartupCommand, Expected, InstallFolder, DataFolder: String; ErrorCode: Integer;
 begin
+  InstallFolder := ExpandConstant('{app}');
+  DataFolder := AddBackslash(InstallFolder) + 'data';
   if CurUninstallStep = usUninstall then begin
-    Expected := '"' + ExpandConstant('{app}\MusicBar.exe') + '" --autostart';
+    if not UninstallSilent then
+    begin
+      RemoveApplicationData := MsgBox('是否同时删除 MusicBar 的应用数据？' + #13#10#13#10 +
+        '应用数据包括设置、歌词缓存、本地歌词绑定和日志。' + #13#10 +
+        '选择「否」会保留数据，并在卸载后打开安装目录。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      RevealInstallationFolder := not RemoveApplicationData;
+    end;
+    Expected := '"' + AddBackslash(InstallFolder) + 'MusicBar.exe' + '" --autostart';
+    if not StopInstalledMusicBar(AddBackslash(InstallFolder) + 'MusicBar.exe') then
+      RaiseException('MusicBar 尚未完全退出。请在托盘菜单选择「退出」，然后重新卸载。');
     if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MusicBarTaskbarLyrics', StartupCommand) and (CompareText(StartupCommand, Expected) = 0) then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MusicBarTaskbarLyrics');
+  end else if CurUninstallStep = usPostUninstall then begin
+    if RemoveApplicationData and DirExists(DataFolder) then
+    begin
+      { DelTree deletes reparse points themselves without traversing their targets. }
+      if not DelTree(DataFolder, True, True, True) then
+        RaiseException('部分应用数据未能删除，请检查该目录：' + DataFolder);
+      RemoveDir(InstallFolder);
+    end;
+    if RevealInstallationFolder then
+    begin
+      if not ForceDirectories(InstallFolder) then
+        RaiseException('无法自动打开安装目录：' + InstallFolder);
+      if not Exec(ExpandConstant('{win}\explorer.exe'), '"' + InstallFolder + '"', '',
+        SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+        RaiseException('无法自动打开安装目录：' + InstallFolder + #13#10 + SysErrorMessage(ErrorCode));
+      Log('Opened the retained installation folder: ' + InstallFolder);
+    end;
   end;
 end;

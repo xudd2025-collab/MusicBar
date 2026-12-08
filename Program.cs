@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -7,6 +9,9 @@ namespace MusicBar
 {
     internal static class Program
     {
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
         [STAThread]
         private static void Main(string[] arguments)
         {
@@ -31,6 +36,8 @@ namespace MusicBar
                     // launch during that window could not signal the first instance, making the user
                     // click the shortcut twice before settings appeared.
                     using (var openSettings = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\MusicBarOpenSettings"))
+                    using (var uninstall = new EventWaitHandle(false, EventResetMode.ManualReset,
+                        "Local\\MusicBarUninstall-" + GetCurrentProcessId().ToString(CultureInfo.InvariantCulture)))
                     {
                         var store = new SettingsStore(AppDomain.CurrentDomain.BaseDirectory);
                         DiagnosticsLog.Initialize(store.DataDirectory);
@@ -42,22 +49,28 @@ namespace MusicBar
                         using (var form = new MainForm(controller, overlay, automatic))
                         {
                             form.Shown += delegate { controller.Start(); };
-                            RegisteredWaitHandle registration = null;
+                            RegisteredWaitHandle activationRegistration = null, uninstallRegistration = null;
                             // Register after WinForms has created the form handle.  The event is
                             // kept signaled until then, so a launch during startup cannot be
                             // consumed by a callback that has nowhere to post its activation.
                             form.Load += delegate
                             {
-                                registration = ThreadPool.RegisterWaitForSingleObject(openSettings, delegate
+                                activationRegistration = ThreadPool.RegisterWaitForSingleObject(openSettings, delegate
                                 {
                                     try { if (!form.IsDisposed && form.IsHandleCreated) form.BeginInvoke((MethodInvoker)delegate { if (!form.IsDisposed) form.RestoreWindow(); }); }
                                     catch (InvalidOperationException) { }
                                 }, null, Timeout.Infinite, false);
+                                uninstallRegistration = ThreadPool.RegisterWaitForSingleObject(uninstall, delegate
+                                {
+                                    try { form.BeginInvoke((MethodInvoker)delegate { if (!form.IsDisposed) form.ExitApplication(); }); }
+                                    catch (InvalidOperationException) { }
+                                }, null, Timeout.Infinite, true);
                             };
                             try { Application.Run(form); }
                             finally
                             {
-                                if (registration != null) registration.Unregister(null);
+                                if (activationRegistration != null) activationRegistration.Unregister(null);
+                                if (uninstallRegistration != null) uninstallRegistration.Unregister(null);
                                 DiagnosticsLog.Write("退出", "MusicBar 正常关闭。");
                                 DiagnosticsLog.Shutdown();
                             }
