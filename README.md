@@ -4,6 +4,8 @@
 
 **[↓ 下载已发布的 Windows 版](https://github.com/xudd2025-collab/MusicBar/releases/latest)**　·　[看图认识设置](docs/SCREENS.md)　·　[更新记录](CHANGELOG.md)
 
+**波点音乐**从 v1.0.32 开始支持。可在 GitHub 手动下载[自签名预发布版](https://github.com/xudd2025-collab/MusicBar/releases/tag/local-v1.0.32)，首次运行时 Windows SmartScreen 仍可能提示。
+
 **v1.0.29 更新**：新增白天／夜晚／自动主题，并修复 F1 等已绑定快捷键唤出窗口时的任务栏按钮显示。
 
 免费开源 · Windows 10（1809 及以上）/ Windows 11 · 需要 .NET Framework 4.8
