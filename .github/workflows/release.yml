@@ -92,7 +92,7 @@ jobs:
           $publishedRelease = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,isPrerelease 2>$null
           if ($LASTEXITCODE -ne 0) {
             if ($env:RELEASE_EVENT -eq 'workflow_dispatch') { throw 'A manual rerun requires an already published stable release.' }
-            gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --verify-tag --title "MusicBar $($manifest.version)" --notes-file dist/release-notes.md "dist/$($manifest.installer.name)" "dist/MusicBar-Portable-$($manifest.version).zip" dist/SHA256SUMS.txt
+            gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --verify-tag --title "MusicBar $($manifest.version)" --notes-file dist/release-notes.md "dist/$($manifest.installer.name)#build:$($manifest.build)" "dist/MusicBar-Portable-$($manifest.version).zip" dist/SHA256SUMS.txt
             if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
           } else {
             $releaseStatus = $publishedRelease | ConvertFrom-Json

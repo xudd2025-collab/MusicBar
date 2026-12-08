@@ -83,7 +83,7 @@ try {
     '0.0.0' | Set-Content -LiteralPath $marker -Encoding Ascii
     $form.RestoreWindow()
     if ($pages[5].Visible) { throw 'A different version marker opened release notes.' }
-    [MusicBar.AppUpdateService]::CurrentVersion.ToString(3) | Set-Content -LiteralPath $marker -Encoding Ascii
+    [MusicBar.MainForm].Assembly.GetName().Version.ToString(4) | Set-Content -LiteralPath $marker -Encoding Ascii
     $form.RestoreWindow()
     if (-not $pages[5].Visible -or (Test-Path -LiteralPath $marker)) { throw 'Upgrade did not show current release notes once.' }
     $nav[0].PerformClick(); $form.RestoreWindow()

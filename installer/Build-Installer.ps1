@@ -14,7 +14,8 @@ if (-not (Test-Path -LiteralPath $configPath)) { throw '请先在 update-source.
 $repository = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).repository
 if ($repository -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$') { throw '更新仓库配置无效。' }
 $exePath = Join-Path $projectDirectory 'release\MusicBar.exe'
-$version = ([Version](Get-Item -LiteralPath $exePath).VersionInfo.FileVersion).ToString(3)
+$packageVersion = [Version](Get-Item -LiteralPath $exePath).VersionInfo.FileVersion
+$version = $packageVersion.ToString(3)
 $distPath = Join-Path $projectDirectory 'dist'
 if ($LocalSigned) { $distPath = Join-Path $distPath 'local' }
 $stagePath = Join-Path $distPath 'stage\MusicBar'
@@ -66,7 +67,7 @@ if ($Signed) {
     $quoted = foreach ($word in (@($tool) + $signArgs)) { '$q' + $word.Replace('$','$$') + '$q' }
     $isccArgs = @('/DSignRelease', ('/SMusicBarSign=' + ($quoted -join ' ') + ' $f'))
 }
-& $CompilerPath @isccArgs "/DAppVersion=$version" "/DSourceDir=$stagePath" "/DOutputDir=$distPath" (Join-Path $PSScriptRoot 'MusicBar.iss')
+& $CompilerPath @isccArgs "/DAppVersion=$version" "/DPackageVersion=$packageVersion" "/DSourceDir=$stagePath" "/DOutputDir=$distPath" (Join-Path $PSScriptRoot 'MusicBar.iss')
 if ($LASTEXITCODE -ne 0) { throw '安装包编译失败。' }
 $portablePath = Join-Path $distPath "MusicBar-Portable-$version.zip"
 Compress-Archive -LiteralPath $stagePath -DestinationPath $portablePath -Force
@@ -133,6 +134,7 @@ $section = [regex]::Match($changelog, '(?ms)^##\s+' + [regex]::Escape($version) 
 if ($section.Success -and $section.Groups['notes'].Value.Trim().Length -gt 0) { $releaseNotes = $section.Groups['notes'].Value.Trim() }
 $manifest = [ordered]@{
     version = $version
+    build = $packageVersion.Revision
     notes = $releaseNotes
     release_url = "https://github.com/$repository/releases/tag/v$version"
     installer = [ordered]@{

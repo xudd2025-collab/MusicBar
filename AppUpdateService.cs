@@ -19,7 +19,18 @@ namespace MusicBar
     {
         public string Version = "", Notes = "", FileName = "", Sha256 = "", ReleaseUrl = "";
         public List<string> DownloadUrls = new List<string>();
-        public bool IsNew { get { Version parsed; return AppUpdateService.TryVersion(Version, out parsed) && parsed > AppUpdateService.CurrentVersion; } }
+        public int Build;
+        public bool IsNew { get { var version = PackageVersion; return version != null && version > AppUpdateService.InstalledPackageVersion; } }
+        internal Version PackageVersion
+        {
+            get
+            {
+                Version version;
+                return Build >= 0 && Build <= 65534 && AppUpdateService.TryVersion(Version, out version)
+                    ? new Version(version.Major, version.Minor, version.Build, Build) : null;
+            }
+        }
+        public string DisplayVersion { get { return "v" + Version + (Build > 0 ? "（构建 " + Build + "）" : ""); } }
     }
 
     public sealed class AppUpdateService : IDisposable
@@ -29,7 +40,8 @@ namespace MusicBar
         public readonly string Repository;
         public UpdateRelease Latest { get; private set; }
         public string Status { get; private set; }
-        public static Version CurrentVersion { get { var value = Assembly.GetExecutingAssembly().GetName().Version; return new Version(value.Major, value.Minor, value.Build); } }
+        internal static Version InstalledPackageVersion { get { return Assembly.GetExecutingAssembly().GetName().Version; } }
+        public static Version CurrentVersion { get { var value = InstalledPackageVersion; return new Version(value.Major, value.Minor, value.Build); } }
         public static string VersionLabel { get { return "v" + CurrentVersion; } }
         public bool Configured { get { return ValidRepository(Repository); } }
 
@@ -68,25 +80,22 @@ namespace MusicBar
         {
             if (!Configured) { Status = "更新来源尚未设置"; return false; }
             Status = "正在检查更新…";
-            var requests = MetadataUrls(Repository).Select(url => FetchRelease(url, token)).ToList();
-            UpdateRelease newest = Latest;
-            bool succeeded = false;
-            while (requests.Count > 0)
-            {
-                Task<UpdateRelease> finished = await Task.WhenAny(requests).ConfigureAwait(false);
-                requests.Remove(finished);
-                var found = await finished.ConfigureAwait(false);
-                if (found == null) continue;
-                succeeded = true;
-                Version candidate, previous;
-                if (newest == null || (TryVersion(found.Version, out candidate) && TryVersion(newest.Version, out previous) && candidate > previous)) newest = found;
-                else if (found.Version == newest.Version && string.Equals(found.Sha256, newest.Sha256, StringComparison.OrdinalIgnoreCase)) newest.DownloadUrls = newest.DownloadUrls.Concat(found.DownloadUrls).Distinct().ToList();
-            }
+            var releases = await Task.WhenAll(MetadataUrls(Repository).Select(url => FetchRelease(url, token))).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            Latest = newest;
+            UpdateRelease newest = null;
+            // At the same version, prefer GitHub over a mirror and newly fetched metadata over the cache.
+            foreach (var found in releases)
+            {
+                if (found == null) continue;
+                if (newest == null || found.PackageVersion > newest.PackageVersion) newest = found;
+                else if (found.PackageVersion == newest.PackageVersion && string.Equals(found.Sha256, newest.Sha256, StringComparison.OrdinalIgnoreCase)) newest.DownloadUrls = newest.DownloadUrls.Concat(found.DownloadUrls).Distinct().ToList();
+            }
+            bool succeeded = newest != null;
+            if (succeeded && (Latest == null || newest.PackageVersion >= Latest.PackageVersion))
+                Latest = newest;
             if (succeeded)
             {
-                Status = Latest != null && Latest.IsNew ? "发现新版本 v" + Latest.Version : "已是最新版本";
+                Status = Latest != null && Latest.IsNew ? "发现更新 " + Latest.DisplayVersion : "已是最新版本";
                 SaveCache();
             }
             else Status = Latest != null && Latest.IsNew ? "网络暂不可用，保留已发现的更新" : "暂时无法检查更新，将自动重试";
@@ -151,7 +160,13 @@ namespace MusicBar
         {
             var root = Json(body); object item;
             var installer = root != null && root.TryGetValue("installer", out item) ? item as IDictionary<string, object> : null;
-            var release = new UpdateRelease { Version = Text(root, "version"), Notes = Text(root, "notes"), ReleaseUrl = Text(root, "release_url"), FileName = Text(installer, "name"), Sha256 = Text(installer, "sha256") };
+            int build = 0;
+            if (root != null && root.TryGetValue("build", out item))
+            {
+                if (!(item is int)) return null;
+                build = (int)item;
+            }
+            var release = new UpdateRelease { Version = Text(root, "version"), Build = build, Notes = Text(root, "notes"), ReleaseUrl = Text(root, "release_url"), FileName = Text(installer, "name"), Sha256 = Text(installer, "sha256") };
             foreach (var url in Array(installer, "urls")) if (url is string && TrustedUrl((string)url, repository)) release.DownloadUrls.Add((string)url);
             return Validate(release, repository) ? release : null;
         }
@@ -164,7 +179,11 @@ namespace MusicBar
             {
                 var asset = entry as IDictionary<string, object>;
                 string digest = Text(asset, "digest");
-                var release = new UpdateRelease { Version = version, Notes = Text(root, "body"), ReleaseUrl = Text(root, "html_url"), FileName = Text(asset, "name"), Sha256 = digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest.Substring(7) : "" };
+                int build = 0;
+                string label = Text(asset, "label");
+                if (label.StartsWith("build:", StringComparison.Ordinal) &&
+                    !int.TryParse(label.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out build)) continue;
+                var release = new UpdateRelease { Version = version, Build = build, Notes = Text(root, "body"), ReleaseUrl = Text(root, "html_url"), FileName = Text(asset, "name"), Sha256 = digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest.Substring(7) : "" };
                 string url = Text(asset, "browser_download_url");
                 if (TrustedUrl(url, repository)) release.DownloadUrls.Add(url);
                 if (Validate(release, repository)) return release;
@@ -173,8 +192,8 @@ namespace MusicBar
         }
         private static bool Validate(UpdateRelease release, string repository)
         {
-            Version version;
-            return release != null && TryVersion(release.Version, out version) && Regex.IsMatch(release.FileName, @"\AMusicBar-Setup-\d+\.\d+\.\d+\.exe\z") && release.FileName == "MusicBar-Setup-" + version.ToString(3) + ".exe" && Regex.IsMatch(release.Sha256, @"\A[0-9a-fA-F]{64}\z") && release.ReleaseUrl.StartsWith("https://github.com/" + repository + "/releases/", StringComparison.OrdinalIgnoreCase) && release.DownloadUrls.Count > 0;
+            var version = release == null ? null : release.PackageVersion;
+            return version != null && release.FileName == "MusicBar-Setup-" + version.ToString(3) + ".exe" && Regex.IsMatch(release.Sha256, @"\A[0-9a-fA-F]{64}\z") && release.ReleaseUrl.StartsWith("https://github.com/" + repository + "/releases/", StringComparison.OrdinalIgnoreCase) && release.DownloadUrls.Count > 0;
         }
         private void SaveCache()
         {
@@ -182,7 +201,7 @@ namespace MusicBar
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(cachePath));
-                string json = new JavaScriptSerializer().Serialize(new { version = Latest.Version, notes = Latest.Notes, release_url = Latest.ReleaseUrl, installer = new { name = Latest.FileName, sha256 = Latest.Sha256, urls = Latest.DownloadUrls } });
+                string json = new JavaScriptSerializer().Serialize(new { version = Latest.Version, build = Latest.Build, notes = Latest.Notes, release_url = Latest.ReleaseUrl, installer = new { name = Latest.FileName, sha256 = Latest.Sha256, urls = Latest.DownloadUrls } });
                 File.WriteAllText(cachePath + ".tmp", json);
                 if (File.Exists(cachePath)) File.Replace(cachePath + ".tmp", cachePath, null); else File.Move(cachePath + ".tmp", cachePath);
             }

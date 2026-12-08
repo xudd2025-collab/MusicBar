@@ -981,7 +981,7 @@ namespace MusicBar
             string marker = Path.Combine(controller.Store.DataDirectory, "installed-update.txt");
             try
             {
-                if (!File.Exists(marker) || File.ReadAllText(marker).Trim() != AppUpdateService.CurrentVersion.ToString(3))
+                if (!File.Exists(marker) || File.ReadAllText(marker).Trim() != AppUpdateService.InstalledPackageVersion.ToString(4))
                     return;
                 File.Delete(marker);
             }
@@ -999,8 +999,10 @@ namespace MusicBar
                 updateNavigationButton.NotificationDot = available;
                 updateNavigationButton.Invalidate();
             }
-            versionButton.AccessibleDescription = available ? "发现新版本 v" + latest.Version : "点击查看软件更新";
-            updateVersion.Text = "当前版本 " + AppUpdateService.VersionLabel + (available ? "    →    v" + latest.Version : "");
+            versionButton.AccessibleDescription = available ? "发现更新 " + latest.DisplayVersion : "点击查看软件更新";
+            int build = AppUpdateService.InstalledPackageVersion.Revision;
+            updateVersion.Text = "当前版本 " + AppUpdateService.VersionLabel + (build > 0 ? "（构建 " + build + "）" : "") +
+                (available ? "    →    " + latest.DisplayVersion : "");
             updateStatus.Text = updateService.Status;
             nextReleaseCard.Visible = available;
             if (available && (displayedUpdateNotes == null || displayedUpdateNotes != latest.Notes))

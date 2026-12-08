@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #define AppVersion "1.0.33"
 #endif
+#ifndef PackageVersion
+  #define PackageVersion AppVersion + ".0"
+#endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\MusicBar"
 #endif
@@ -35,7 +38,7 @@ CloseApplications=yes
 CloseApplicationsFilter=MusicBar.exe
 RestartApplications=no
 SetupMutex=MusicBarInstaller
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#PackageVersion}
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
@@ -81,7 +84,7 @@ begin
   if CurStep = ssInstall then
     UpdatingExistingInstallation := FileExists(ExpandConstant('{app}\MusicBar.exe'))
   else if (CurStep = ssPostInstall) and UpdatingExistingInstallation then
-    SaveStringToFile(ExpandConstant('{app}\data\installed-update.txt'), '{#AppVersion}', False);
+    SaveStringToFile(ExpandConstant('{app}\data\installed-update.txt'), '{#PackageVersion}', False);
 end;
 
 #ifdef LocalCertificatePath
