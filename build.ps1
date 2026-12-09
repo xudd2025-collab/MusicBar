@@ -1,4 +1,4 @@
-﻿param([switch]$Check, [string]$OutputDirectory = 'release')
+param([switch]$Check, [string]$OutputDirectory = 'release')
 $ErrorActionPreference = 'Stop'
 $projectDirectory = $PSScriptRoot
 $frameworkDirectory = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -13,6 +13,7 @@ $references = @('System.dll','System.Core.dll','System.Drawing.dll','System.Wind
 $references += Join-Path $frameworkDirectory 'System.Runtime.dll'
 $references += Join-Path $metadataDirectory 'Windows.Foundation.winmd'
 $references += Join-Path $metadataDirectory 'Windows.Media.winmd'
+$references += Join-Path $metadataDirectory 'Windows.Storage.winmd'
 foreach ($assemblyName in @('UIAutomationClient.dll','UIAutomationTypes.dll','WindowsBase.dll')) {
     $assemblyPath = Join-Path $frameworkDirectory $assemblyName
     if (-not (Test-Path -LiteralPath $assemblyPath)) { $assemblyPath = Join-Path (Join-Path $frameworkDirectory 'WPF') $assemblyName }
@@ -40,6 +41,10 @@ foreach ($reference in $references) { $arguments += '/r:' + $reference }
 foreach ($library in $webViewAssemblies) { $arguments += '/r:' + (Join-Path $webViewSdkDirectory ('lib\net462\' + $library)) }
 $sourceFiles = @('AppHotkey.cs','AppUpdateService.cs','AssemblyInfo.cs','AuthorProjectDialog.cs','ColorPaletteDialog.cs','DiagnosticsLog.cs','LyricPalettes.cs','LrcParser.cs','LyricController.cs','LyricOverlay.cs','LyricRepository.cs','QQWordLyricDecoder.cs','MainForm.cs','Models.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs','NetEaseLaunchIntegration.cs','Program.cs','SettingsStore.cs','StartupRegistration.cs','TaskbarGeometry.cs','Theme.cs')
 $sourcePaths = $sourceFiles | ForEach-Object { Join-Path $projectDirectory $_ }
+$sourcePaths += Join-Path $projectDirectory 'DesktopLyricCard.cs'
+$sourcePaths += Join-Path $projectDirectory 'DesktopLyricMedia.cs'
+$sourcePaths += Join-Path $projectDirectory 'DesktopSongFavorite.cs'
+$sourcePaths += Join-Path $projectDirectory 'QQDesktopSeek.cs'
 $arguments += $sourcePaths
 & $compilerPath @arguments
 if ($LASTEXITCODE -ne 0) { throw 'MusicBar 编译失败。' }
@@ -61,7 +66,7 @@ if ($Check) {
     $lyricCheckSources = @('Models.cs','SettingsStore.cs','DiagnosticsLog.cs','LrcParser.cs','LyricRepository.cs','QQWordLyricDecoder.cs','LyricController.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs')
     $checkArguments = @('/nologo','/target:exe','/platform:anycpu','/utf8output',('/out:' + (Join-Path $checkOutputPath 'MusicBar.Checks.exe')),('/main:MusicBar.Checks'))
     foreach ($reference in $references) { $checkArguments += '/r:' + $reference }
-    foreach ($source in ($lyricCheckSources + @('StartupRegistration.cs'))) { $checkArguments += Join-Path $projectDirectory $source }
+    foreach ($source in ($lyricCheckSources + @('StartupRegistration.cs','QQDesktopSeek.cs'))) { $checkArguments += Join-Path $projectDirectory $source }
     $checkArguments += Join-Path $projectDirectory 'checks\Checks.cs'
     & $compilerPath @checkArguments
     if ($LASTEXITCODE -ne 0) { throw '检查程序编译失败。' }

@@ -9,6 +9,7 @@ namespace MusicBar
     // Existing lyric providers and players share these serialized identities.
     // LrcLib identifies a lyric source only.
     public enum MusicPlayer { None, QQMusic, NetEase, Bodian, LrcLib }
+    internal enum DesktopFavoriteState { Unavailable, Unknown, NotFavorited, Favorited }
 
     public sealed class MusicSnapshot
     {
@@ -17,6 +18,8 @@ namespace MusicBar
         public string Artist = "";
         public string Album = "";
         public string PlatformTrackId = "";
+        internal string DesktopArtworkUrl = "";
+        internal bool NetEaseCanSeek { get; set; }
         internal LyricDocument BodianLyrics { get; set; }
         public double PositionSeconds;
         public double DurationSeconds;
@@ -81,10 +84,12 @@ namespace MusicBar
         public string Source = "";
         public string Translation = "";
         public List<LyricLine> TranslationLines = new List<LyricLine>();
+        public bool HasEmbeddedTranslation;
         public string TranslationSource = "";
         public string TranslationStatus = "";
         public string WordTiming = "", TranslationWordTiming = "";
         public bool WordTimingChecked;
+        internal volatile LyricDocument CompletedDocument = null;
         public bool HasTimedLyrics { get { return Lines.Count > 0; } }
         public bool HasTranslation
         {
@@ -115,6 +120,7 @@ namespace MusicBar
         public string Title = "";
         public string Artist = "";
         public string Album = "";
+        internal string ArtworkUrl = "";
         public double DurationSeconds;
         public List<string> TitleAliases = new List<string>();
         public List<string> AlbumAliases = new List<string>();
@@ -202,6 +208,18 @@ namespace MusicBar
         [DataMember] public bool NetEaseEnabled = true;
         [DataMember] public bool BodianEnabled = true;
         [DataMember] public bool OverlayEnabled = true;
+        [DataMember] public bool DesktopCardEnabled;
+        [DataMember] public bool DesktopCardAutoLock = true;
+        [DataMember] public int DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
+        [DataMember] public bool DesktopCardTranslation = true;
+        [DataMember] public bool DesktopCardTopMost;
+        [DataMember] public bool DesktopCardPositioned;
+        [DataMember] public int DesktopCardX, DesktopCardY;
+        [DataMember] public int DesktopCardWidth = 586, DesktopCardHeight = 216;
+        [DataMember] public int DesktopCardCoverOpacity = 100, DesktopCardLyricOpacity = 100;
+        [DataMember] public int DesktopCardFontSize = 28, DesktopCardTranslationFontSize = 22;
+        [DataMember] public string DesktopCardFont = DefaultDesktopCardFont, DesktopCardTranslationFont = "";
+        [DataMember] public string DesktopCardLyricColor = "", DesktopCardTranslationColor = "";
         [DataMember] public bool OnlineLyrics = true;
         [DataMember] public bool AutoCheckUpdates = true;
         [DataMember] public bool HideWhenPaused = true;
@@ -269,6 +287,13 @@ namespace MusicBar
             InterfaceStyle = "glass";
             // Older portable settings must get the new display defaults as well.
             ShowTranslation = true;
+            DesktopCardAutoLock = DesktopCardTranslation = true;
+            DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
+            DesktopCardWidth = 586;
+            DesktopCardHeight = 216;
+            DesktopCardCoverOpacity = DesktopCardLyricOpacity = 100;
+            DesktopCardFontSize = 28;
+            DesktopCardTranslationFontSize = 22;
             LongLineScroll = true;
             LyricBrightness = 115;
             TranslationColor = "";
@@ -295,6 +320,17 @@ namespace MusicBar
             FontSize = Math.Max(10, Math.Min(30, FontSize));
             LyricBrightness = Math.Max(30, Math.Min(160, LyricBrightness));
             Width = Math.Max(180, Math.Min(1200, Width));
+            DesktopCardWidth = Math.Max(DesktopLyricMinimumWidth, Math.Min(1600, DesktopCardWidth));
+            DesktopCardHeight = Math.Max(DesktopLyricMinimumHeight, Math.Min(640, DesktopCardHeight));
+            DesktopCardAutoLockSeconds = Math.Max(MinimumDesktopCardAutoLockSeconds, Math.Min(MaximumDesktopCardAutoLockSeconds, DesktopCardAutoLockSeconds));
+            DesktopCardCoverOpacity = Math.Max(0, Math.Min(100, DesktopCardCoverOpacity));
+            DesktopCardLyricOpacity = Math.Max(0, Math.Min(100, DesktopCardLyricOpacity));
+            DesktopCardFontSize = Math.Max(12, Math.Min(48, DesktopCardFontSize));
+            DesktopCardTranslationFontSize = Math.Max(12, Math.Min(48, DesktopCardTranslationFontSize));
+            DesktopCardFont = string.IsNullOrWhiteSpace(DesktopCardFont) ? DefaultDesktopCardFont : DesktopCardFont.Trim();
+            DesktopCardTranslationFont = (DesktopCardTranslationFont ?? "").Trim();
+            if (!ValidColor(DesktopCardLyricColor)) DesktopCardLyricColor = "";
+            if (!ValidColor(DesktopCardTranslationColor)) DesktopCardTranslationColor = "";
             MaxCharactersPerLine = Math.Max(0, Math.Min(200, MaxCharactersPerLine));
             HorizontalOffset = Math.Max(-20000, Math.Min(20000, HorizontalOffset));
             VerticalOffset = Math.Max(-2000, Math.Min(2000, VerticalOffset));
@@ -338,6 +374,16 @@ namespace MusicBar
             }
         }
         public int EffectiveHotkeyKey { get { return UseCustomHotkey ? HotkeyKey : 0x4D; } }
+        internal const int DesktopLyricMinimumWidth = 360, DesktopLyricMinimumHeight = 156;
+        internal const int DefaultDesktopCardAutoLockSeconds = 10, MinimumDesktopCardAutoLockSeconds = 1, MaximumDesktopCardAutoLockSeconds = 300;
+        internal const string DefaultDesktopCardFont = "Microsoft YaHei UI";
+        internal Color DesktopCardInk(bool translation, bool light)
+        {
+            string value = translation ? DesktopCardTranslationColor : DesktopCardLyricColor;
+            if (ValidColor(value)) return ColorTranslator.FromHtml(value);
+            if (translation) return light ? Color.FromArgb(47, 66, 90) : Color.FromArgb(217, 232, 245);
+            return light ? Color.FromArgb(19, 36, 58) : Color.FromArgb(247, 251, 255);
+        }
         public int EffectiveHotkeyModifiers { get { return UseCustomHotkey ? HotkeyModifiers : HotkeyPreset == 1 ? 6 : HotkeyPreset == 2 ? 5 : 3; } }
         public static bool ValidHotkey(int key, int modifiers)
         {

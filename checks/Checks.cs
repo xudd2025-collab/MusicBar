@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -21,11 +23,15 @@ namespace MusicBar
             try
             {
                 DiagnosticsLogChecks();
+                EmbeddedCaptionChecks().GetAwaiter().GetResult();
                 PersistentCacheChecks().GetAwaiter().GetResult();
                 AutomaticRetryChecks().GetAwaiter().GetResult();
                 PlatformIsolationChecks().GetAwaiter().GetResult();
+                DesktopArtworkCatalogChecks().GetAwaiter().GetResult();
                 MultilingualBodianChecks().GetAwaiter().GetResult();
                 BodianTransportLayoutChecks();
+                BodianFavoriteChecks();
+                QQFavoriteTrackChecks();
                 BodianSyncChecks();
                 BodianBackgroundChecks();
                 DisplayAnnotationChecks();
@@ -151,6 +157,36 @@ namespace MusicBar
                 Check(upgraded.ColorMode == "solid" && upgraded.RecentColors.Count == 0 && !upgraded.AuthorNoticeShown && !upgraded.AuthorWatermarkDismissed, "old settings preserve solid colors and receive the initial author notice");
                 Check(upgraded.KaraokeEnabled && upgraded.BoldLyrics && upgraded.EnableHotkey && upgraded.TranslationColor == upgraded.TextColor && upgraded.TranslationActiveColor == upgraded.ActiveColor, "old settings acquire karaoke and translation palette without replacing colors");
                 Check(upgraded.TranslationFontFamily == "", "old settings follow the original font for translated text");
+                Check(!upgraded.DesktopCardEnabled && upgraded.DesktopCardAutoLock && upgraded.DesktopCardTranslation &&
+                    upgraded.DesktopCardWidth == 586 && upgraded.DesktopCardHeight == 216 && upgraded.DesktopCardAutoLockSeconds == 10,
+                    "old settings receive desktop card defaults without enabling it");
+                upgraded.DesktopCardAutoLockSeconds = 23;
+                Check(upgraded.DesktopCardCoverOpacity == 100 && upgraded.DesktopCardLyricOpacity == 100 &&
+                    upgraded.DesktopCardFont == AppSettings.DefaultDesktopCardFont && upgraded.DesktopCardTranslationFont == "" &&
+                    upgraded.DesktopCardFontSize == 28 && upgraded.DesktopCardTranslationFontSize == 22 &&
+                    upgraded.DesktopCardLyricColor == "" && upgraded.DesktopCardTranslationColor == "", "old settings keep the desktop card appearance");
+                upgraded.DesktopCardCoverOpacity = 0;
+                upgraded.DesktopCardLyricOpacity = 42;
+                upgraded.DesktopCardFont = "Georgia";
+                upgraded.DesktopCardTranslationFont = "Segoe UI";
+                upgraded.DesktopCardFontSize = 36;
+                upgraded.DesktopCardTranslationFontSize = 15;
+                upgraded.DesktopCardLyricColor = "#FFCCAA";
+                upgraded.DesktopCardTranslationColor = "#AABBFF";
+                Check(store.Save(upgraded), "desktop appearance settings are saved");
+                var desktopRestored = store.Load();
+                Check(desktopRestored.DesktopCardAutoLockSeconds == 23, "custom desktop lock time survives restart");
+                desktopRestored.DesktopCardAutoLockSeconds = 0;
+                desktopRestored.Normalize();
+                Check(desktopRestored.DesktopCardAutoLockSeconds == AppSettings.MinimumDesktopCardAutoLockSeconds, "desktop lock time has a positive minimum");
+                desktopRestored.DesktopCardAutoLockSeconds = int.MaxValue;
+                desktopRestored.Normalize();
+                Check(desktopRestored.DesktopCardAutoLockSeconds == AppSettings.MaximumDesktopCardAutoLockSeconds, "desktop lock time cannot overflow the timer");
+                Check(desktopRestored.DesktopCardCoverOpacity == 0 && desktopRestored.DesktopCardLyricOpacity == 42 &&
+                    desktopRestored.DesktopCardFont == "Georgia" && desktopRestored.DesktopCardTranslationFont == "Segoe UI" &&
+                    desktopRestored.DesktopCardFontSize == 36 && desktopRestored.DesktopCardTranslationFontSize == 15 &&
+                    desktopRestored.DesktopCardLyricColor == "#FFCCAA" && desktopRestored.DesktopCardTranslationColor == "#AABBFF",
+                    "custom desktop settings survive restart independently");
                 Check(!upgraded.UseCustomHotkey && upgraded.EffectiveHotkeyKey == 0x4D && upgraded.EffectiveHotkeyModifiers == 3, "older settings without custom fields retain Ctrl Alt M");
                 Check(upgraded.LyricBrightness == 115 && upgraded.ActiveColor == "#DAD74E", "old settings brighten without replacing the selected lyric color");
                 var brightColor = upgraded.Brightened(upgraded.Highlight);
@@ -276,6 +312,11 @@ namespace MusicBar
                     Check(controller.CurrentTranslation == "第二句译文", "translation follows the same calibrated player clock");
                     settings.ShowTranslation = false; controller.SettingsChanged(false);
                     Check(controller.CurrentTranslation == "" && controller.Current == "第二行" && controller.Next == "", "turning translation off clears only translated display state");
+                    settings.OverlayEnabled = false; settings.DesktopCardEnabled = true; controller.SettingsChanged(false);
+                    Check(!controller.ShouldDisplay && controller.CurrentTranslation == "第二句译文", "desktop-only translation follows the current line with taskbar lyrics disabled");
+                    settings.DesktopCardTranslation = false; controller.SettingsChanged(false);
+                    Check(controller.CurrentTranslation == "", "the desktop translation switch clears the translated line");
+                    settings.DesktopCardEnabled = false; settings.DesktopCardTranslation = true; settings.OverlayEnabled = true;
                     settings.ShowTranslation = true; controller.SettingsChanged(false);
                     controller.SeekManual(3.2);
                     Check(controller.Current == "" && controller.CurrentTranslation == "", "instrumental blank clears both original and translation");
@@ -420,6 +461,44 @@ namespace MusicBar
                 if (!target.StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Invalid diagnostics test cleanup path.");
                 if (Directory.Exists(target)) Directory.Delete(target, true);
+            }
+        }
+
+        private sealed class DesktopArtworkFixture : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                string path = request.RequestUri.AbsolutePath;
+                string body;
+                if (path == "/api/song/detail/")
+                    body = "{\"code\":200,\"songs\":[{\"id\":16,\"album\":{\"picUrl\":\"https://p1.music.126.net/wrong.jpg\"}}," +
+                        "{\"id\":17,\"album\":{\"picUrl\":\"https://p1.music.126.net/right.jpg\"}}]}";
+                else if (path.Contains("smartbox_new"))
+                    body = "{\"code\":0,\"data\":{\"song\":{\"itemlist\":[{\"name\":\"夜の歌\",\"singer\":\"林\",\"mid\":\"TrackA\"}]}}}";
+                else if (Uri.UnescapeDataString(request.RequestUri.Query).Contains("get_song_detail_yqq"))
+                    body = "{\"code\":0,\"catalog\":{\"code\":0,\"data\":{\"track_info\":{\"mid\":\"TrackA\",\"title\":\"夜の歌\",\"interval\":200," +
+                        "\"singer\":[{\"name\":\"林\"}],\"album\":{\"mid\":\"AlbumA\",\"title\":\"当夜\"}}}}}";
+                else body = "{\"code\":0,\"request\":{\"code\":2001}}";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            }
+        }
+
+        private static async Task DesktopArtworkCatalogChecks()
+        {
+            var track = new MusicSnapshot { Player = MusicPlayer.QQMusic, Title = "夜の歌", Artist = "林", Album = "当夜", DurationSeconds = 200 };
+            using (var repository = new LyricRepository(Path.GetTempPath(), new DesktopArtworkFixture()))
+            {
+                string qq = await repository.FindDesktopArtworkUrlAsync(track, CancellationToken.None).ConfigureAwait(false);
+                Check(qq.EndsWith("T002R300x300M000AlbumA.jpg", StringComparison.Ordinal), "QQ artwork uses the verified recording from the public catalog when search requires a login");
+                track.DurationSeconds = 260;
+                Check((await repository.FindDesktopArtworkUrlAsync(track, CancellationToken.None).ConfigureAwait(false)).Length == 0,
+                    "QQ artwork ignores a recording with the wrong duration");
+                track.Player = MusicPlayer.NetEase; track.PlatformTrackId = "17";
+                string netease = await repository.FindDesktopArtworkUrlAsync(track, CancellationToken.None).ConfigureAwait(false);
+                Check(netease == "https://p1.music.126.net/right.jpg", "NetEase artwork resolves only the active track ID");
+                track.PlatformTrackId = "18";
+                Check((await repository.FindDesktopArtworkUrlAsync(track, CancellationToken.None).ConfigureAwait(false)).Length == 0,
+                    "NetEase artwork does not use an unrelated result");
             }
         }
 
@@ -637,6 +716,35 @@ namespace MusicBar
                 }
             }
             finally { if (Directory.Exists(store.DataDirectory)) Directory.Delete(store.DataDirectory, true); }
+        }
+
+        private static void QQFavoriteTrackChecks()
+        {
+            Check(QQDesktopSeek.MatchesWindowTrackTitle("不后悔 - 宝石Gem / 张碧晨   ", "不后悔", "宝石Gem/张碧晨"),
+                "QQ playback controls recognize credits with differently spaced separators");
+            Check(QQDesktopSeek.MatchesWindowTrackTitle("Song - Live - Artist A / Artist B", "Song - Live", "Artist A、Artist B"),
+                "QQ playback controls preserve separators within the song title");
+            Check(!QQDesktopSeek.MatchesWindowTrackTitle("A / B - Artist", "A/B", "Artist") &&
+                !QQDesktopSeek.MatchesWindowTrackTitle("不后悔 - 宝石Gem / 张碧晨", "不后悔", "张碧晨"),
+                "QQ playback controls reject different titles and incomplete artist credits");
+        }
+
+        private static void BodianFavoriteChecks()
+        {
+            var heart = new Rectangle(1130, 993, 40, 40);
+            var previous = new Rectangle(1192, 993, 41, 40);
+            var play = new Rectangle(1249, 990, 62, 46);
+            var next = new Rectangle(1327, 993, 41, 40);
+            var repeat = new Rectangle(1390, 993, 40, 40);
+            Check(BodianReader.MatchesFavoriteRow(heart, previous, play, next, repeat), "Bodian finds the heart in its current transport row");
+            heart.Offset(-50, 0);
+            Check(!BodianReader.MatchesFavoriteRow(heart, previous, play, next, repeat), "Bodian rejects a different graphic outside the transport row");
+            var track = new MusicSnapshot { Player = MusicPlayer.Bodian, Title = "Inner Light", Artist = "Elderbrook / Bob Moses", PlatformTrackId = "12" };
+            var latest = track.Copy();
+            Check(BodianReader.ControlMatches(track, latest, "Inner Light", "Elderbrook&Bob Moses"), "Bodian matches alternate separators in performer names");
+            Check(!BodianReader.ControlMatches(track, latest, "Inner Light", "Elderbrook"), "Bodian rejects a different performer in the playback bar");
+            latest.PlatformTrackId = "13";
+            Check(!BodianReader.ControlMatches(track, latest, "Inner Light", "Elderbrook&Bob Moses"), "Bodian rejects a different recording with the same title and performer");
         }
 
         private static void BodianBackgroundChecks()
@@ -985,8 +1093,8 @@ namespace MusicBar
         private sealed class PlatformHandler : HttpMessageHandler
         {
             internal const string Title = "独立样例 (副标题)", Artist = "Fixture artist", Album = "Fixture album";
-            internal int QQCalls, NetEaseCalls, FullTitleQueries, BareTitleQueries, DetailCalls, NativeCalls;
-            internal bool NoQQMatch, WrongQQAlbum, RejectRequests;
+            internal int QQCalls, NetEaseCalls, FullTitleQueries, BareTitleQueries, DetailCalls, NativeCalls, AlbumTrackLists;
+            internal bool NoQQMatch, WrongQQAlbum, FindQQAlbum, AmbiguousQQAlbumTracks, RejectRequests;
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
@@ -1011,11 +1119,14 @@ namespace MusicBar
                 {
                     string key = query.Substring(query.IndexOf("key=", StringComparison.Ordinal) + 4);
                     bool complete = key == Title;
+                    bool albumQuery = key == Album;
                     if (complete) Interlocked.Increment(ref FullTitleQueries);
-                    else Interlocked.Increment(ref BareTitleQueries);
-                    object[] hints = NoQQMatch ? new object[0] : new object[] { new {
+                    else if (!albumQuery) Interlocked.Increment(ref BareTitleQueries);
+                    object[] hints = NoQQMatch || albumQuery ? new object[0] : new object[] { new {
                         name = complete ? Title : "独立样例", singer = complete ? Artist : "Different artist", mid = "PlatformFixture" } };
-                    body = json.Serialize(new { code = 0, data = new { song = new { itemlist = hints } } });
+                    object[] albums = albumQuery && FindQQAlbum ? new object[] { new {
+                        name = Album, singer = "Various Artists", mid = "CompilationFixture" } } : new object[0];
+                    body = json.Serialize(new { code = 0, data = new { song = new { itemlist = hints }, album = new { itemlist = albums } } });
                 }
                 else if (!netEase && query.Contains("get_song_detail_yqq"))
                 {
@@ -1027,6 +1138,16 @@ namespace MusicBar
                 }
                 else if (!netEase && query.Contains("GetAlbumList"))
                     body = "{\"code\":0,\"catalog\":{\"code\":0,\"data\":{\"albumList\":[]}}}";
+                else if (!netEase && query.Contains("GetAlbumSongList") && query.Contains("CompilationFixture"))
+                {
+                    Interlocked.Increment(ref AlbumTrackLists);
+                    var songs = new[] { new { mid = "CompilationTrack", title = Title, artist = Artist },
+                        new { mid = "OtherAlbumTrack", title = AmbiguousQQAlbumTracks ? Title : Title + " (Live)", artist = Artist },
+                        new { mid = "AlbumCoverTrack", title = Title, artist = "Cover artist" } };
+                    var tracks = songs.Select(song => new { songInfo = new { song.mid, song.title, interval = 20,
+                        album = new { title = Album }, singer = new[] { new { name = song.artist } } } }).ToArray();
+                    body = json.Serialize(new { code = 0, catalog = new { code = 0, data = new { songList = tracks } } });
+                }
                 else if (!netEase && path == "/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
                     body = "{\"code\":0,\"lyric\":\"\",\"trans\":\"\"}";
                 else if (!netEase && query.Contains("GetPlayLyricInfo"))
@@ -1093,6 +1214,21 @@ namespace MusicBar
                         LyricDocument document = await repository.FindAsync(qqTrack, token).ConfigureAwait(false);
                         Check(document == null && wrongAlbum.DetailCalls == 1 && wrongAlbum.NativeCalls == 0 && wrongAlbum.NetEaseCalls == 0,
                             "a same-title QQ record on another album cannot authorize lyric retrieval or another provider");
+                    }
+                    var compilation = new PlatformHandler { WrongQQAlbum = true, FindQQAlbum = true };
+                    using (var repository = new LyricRepository(Path.Combine(directory, "compilation"), compilation, true))
+                    {
+                        LyricDocument document = await repository.FindAsync(qqTrack, token).ConfigureAwait(false);
+                        Check(document != null && document.HasTranslation && compilation.AlbumTrackLists == 1 && compilation.NativeCalls == 1,
+                            "QQ discovers a compilation credited to various artists and verifies the exact recording in its track list");
+                        Check(repository.FindCached(qqTrack) != null, "QQ compilation tracks preserve the verified offline binding");
+                    }
+                    var ambiguous = new PlatformHandler { NoQQMatch = true, FindQQAlbum = true, AmbiguousQQAlbumTracks = true };
+                    using (var repository = new LyricRepository(Path.Combine(directory, "ambiguous-compilation"), ambiguous, true))
+                    {
+                        LyricDocument document = await repository.FindAsync(qqTrack, token).ConfigureAwait(false);
+                        Check(document == null && ambiguous.AlbumTrackLists == 1 && ambiguous.NativeCalls == 0,
+                            "QQ does not pick between equally matching recordings in the discovered album");
                     }
                     // Represent an old release's cross-provider binding on disk.
                     // Seed the lyric through its own provider, then write only the
@@ -1178,6 +1314,137 @@ namespace MusicBar
                 }
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
             }
+        }
+
+        private static async Task EmbeddedCaptionChecks()
+        {
+            const string lrc = "[00:01]Clear the sky\n[00:01.80]天空放晴\n[00:02]Wait for dawn\n[00:03.49]等待黎明\n" +
+                "[00:03.50]Stay beside me\n[00:04.70]留在我的身边\n[00:05]We will go\n[00:06.90]我们会出发";
+            const string translation = "[00:01.01]天空放晴\n[00:02.02]等待黎明\n[00:03.36]留在我的身边\n[00:05.01]我们会出发";
+            const string words = "[1000,800]Clear the sky(1000,800)\n[1800,200]天空放晴(1800,200)\n" +
+                "[2000,1490]Wait for dawn(2000,1490)\n[3490,10]等待黎明(3490,10)\n" +
+                "[3500,1200]Stay beside (3500,650)me(4150,550)\n[4700,300]留在我的身边(4700,300)\n" +
+                "[5000,1900]We will go(5000,1900)\n[6900,300]我们会出发(6900,300)";
+            const string packed = "[00:00]作词：测试\n[00:01]最初のことば\n[00:01.70]最初的话\n[00:03]朝を待つ\n[00:04.22]等待清晨\n" +
+                "[00:05]遠い街まで\n[00:05.90]到遥远的城市\n[00:08]道を歩いて\n[00:09.52]沿路而行\n" +
+                "[00:11]もう迷わない\n[00:11.81]不再迷惘\n[00:14]ここで歌おう\n[00:15.16]就在此放歌\n[00:18]";
+            var implicitLyrics = LrcParser.Parse(packed);
+            LrcParser.EnsureTranslation(implicitLyrics);
+            Check(implicitLyrics.HasEmbeddedTranslation && implicitLyrics.Lines.Count == 8 &&
+                implicitLyrics.Lines[0].Text == "作词：测试" && implicitLyrics.Lines[7].Text == "" &&
+                implicitLyrics.Lines[3].Text == "遠い街まで" &&
+                LrcParser.GetTranslationForLine(implicitLyrics, 3) == "到遥远的城市",
+                "packed Japanese and Chinese lines keep credits, breaks and original onsets");
+            var duet = LrcParser.Parse(lrc);
+            LrcParser.EnsureTranslation(duet);
+            Check(duet.Lines.Count == 8 && !duet.HasTranslation, "a short bilingual duet remains on its original timeline");
+            var sungDuet = LrcParser.Parse(lrc + "\n[00:08]I sing aloud\n[00:08.95]我放声歌唱\n[00:11]You sing again\n[00:12.60]你再次放声");
+            LrcParser.ApplyWordTiming(sungDuet, words, false);
+            LrcParser.EnsureTranslation(sungDuet);
+            Check(sungDuet.Lines.Count == 12 && !sungDuet.HasTranslation, "independently timed bilingual singing preserves both parts");
+            var sameScript = LrcParser.Parse("[00:01]Good morning\n[00:02]Bonjour\n[00:03]Good evening\n[00:04]Bonsoir\n[00:05]Take care\n[00:06]Prends soin de toi");
+            sameScript.Translation = "[00:01]Bonjour\n[00:03]Bonsoir\n[00:05]Prends soin de toi";
+            LrcParser.EnsureTranslation(sameScript);
+            Check(sameScript.Lines.Count == 3 && LrcParser.GetTranslationForLine(sameScript, 2) == "Prends soin de toi",
+                "separate translation confirms packed rows even when both languages share a writing system");
+
+            string directory = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "scratch", "root-checks",
+                "packed-" + Guid.NewGuid().ToString("N")));
+            using (var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                var store = new SettingsStore(directory);
+                string networkResults = Path.Combine(directory, "qq");
+                var fixture = new PackedCaptionHandler(lrc, translation, words);
+                var track = new LyricSearchResult { Player = MusicPlayer.QQMusic, Id = "PackedCaptionFixture",
+                    Title = "Packed fixture", Artist = "Fixture artist", DurationSeconds = 12 };
+                using (var repository = new LyricRepository(networkResults, fixture, true))
+                {
+                    var original = await repository.FetchAsync(track, cancellation.Token).ConfigureAwait(false);
+                    Check(original.Lines.Count == 8 && !original.HasTranslation,
+                        "QQ ordinary lyrics can play while the native translation is pending");
+                    fixture.Release.TrySetResult(true);
+                    while (original.CompletedDocument == null)
+                        await Task.Delay(20, cancellation.Token).ConfigureAwait(false);
+                    var ready = original.CompletedDocument;
+                    Check(ready.Lines.Count == 4 && ready.Lines[2].Words.Count == 2 && Math.Abs(ready.Lines[2].EndSeconds - 4.7) < .001 &&
+                        LrcParser.GetTranslationForLine(ready, 2) == "留在我的身边",
+                        "late QQ completion publishes the normalized timeline with the right line's original word marks");
+                }
+
+                // Recreate the previous release's mapping, with the caption
+                // attached to the preceding packed row instead of its original.
+                var cache = new XmlDocument { XmlResolver = null };
+                cache.LoadXml("<lyrics version='1' player='QQMusic'><lrc/><translation/><wordTiming/><wordTimingChecked>true</wordTimingChecked></lyrics>");
+                var root = cache.DocumentElement;
+                root.SetAttribute("id", track.Id);
+                root.SelectSingleNode("lrc").InnerText = lrc;
+                root.SelectSingleNode("translation").InnerText = translation;
+                root.SelectSingleNode("wordTiming").InnerText = words;
+                var legacy = cache.CreateElement("translationAligned");
+                foreach (var line in LrcParser.Parse(lrc).Lines)
+                {
+                    var row = cache.CreateElement("line");
+                    row.SetAttribute("seconds", line.Seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (Math.Abs(line.Seconds - 3.49) < .001) row.InnerText = "留在我的身边";
+                    legacy.AppendChild(row);
+                }
+                root.AppendChild(legacy);
+                string cacheFolder = Path.Combine(store.DataDirectory, "lyric-cache-v1");
+                Directory.CreateDirectory(cacheFolder);
+                string cacheName = Path.GetFileName(Directory.GetFiles(Path.Combine(networkResults, "lyric-cache-v1"), "*.xml")[0]);
+                string cachePath = Path.Combine(cacheFolder, cacheName);
+                File.WriteAllText(cachePath, cache.OuterXml, new UTF8Encoding(false));
+
+                var offline = new CacheHandler { RejectRequests = true };
+                using (var repository = new LyricRepository(store.DataDirectory, offline))
+                {
+                    var cached = await repository.FetchAsync(track, cancellation.Token).ConfigureAwait(false);
+                    Check(cached.HasEmbeddedTranslation && cached.Lines.Count == 4 && cached.Lines[2].Words.Count == 2 && offline.Calls == 0,
+                        "existing QQ cache is re-paired from raw lyrics without redownloading");
+                    using (var controller = new LyricController(new AppSettings { OnlineLyrics = false, DesktopCardEnabled = true }, store, repository))
+                    {
+                        controller.ApplyDocument(cached);
+                        foreach (double position in new[] { 3.51, 4.69, 4.71, 4.99 })
+                        {
+                            controller.SeekManual(position);
+                            Check(controller.Current == "Stay beside me" && controller.CurrentTranslation == "留在我的身边",
+                                "original and translation survive the old caption boundary at " + position);
+                        }
+                        controller.SeekManual(5);
+                        Check(controller.Current == "We will go" && controller.CurrentTranslation == "我们会出发",
+                            "the next original and translation advance together");
+                    }
+                }
+                Check(store.SaveOverride("packed-manual", implicitLyrics), "save normalized lyrics with no separate translation field");
+                var restored = store.LoadOverride("packed-manual");
+                LrcParser.EnsureTranslation(restored);
+                Check(restored != null && restored.Lines.Count == 8 && LrcParser.GetTranslationForLine(restored, 3) == "到遥远的城市",
+                    "a normalized manual override keeps embedded translations when reopened");
+            }
+        }
+
+        private sealed class PackedCaptionHandler : HttpMessageHandler
+        {
+            private readonly string lrc, translation, words;
+            internal readonly TaskCompletionSource<bool> Release = new TaskCompletionSource<bool>();
+
+            internal PackedCaptionHandler(string lrc, string translation, string words)
+            { this.lrc = lrc; this.translation = translation; this.words = words; }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                object response = new { code = 0, lyric = Encode(lrc), trans = "" };
+                if (request.RequestUri.Host == "u.y.qq.com")
+                {
+                    using (token.Register(() => Release.TrySetCanceled()))
+                        await Release.Task.ConfigureAwait(false);
+                    response = new { code = 0, lyrics = new { code = 0, data = new { lyric = Encode(words), trans = Encode(translation) } } };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent(new JavaScriptSerializer().Serialize(response), Encoding.UTF8, "application/json") };
+            }
+
+            private static string Encode(string text) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(text)); }
         }
 
         private static MusicSnapshot CacheTrack()

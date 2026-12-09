@@ -13,14 +13,14 @@ using System.Web.Script.Serialization;
 
 namespace MusicBar
 {
-    // Read the live range input and only the client's two playback records.
-    // Never invoke playback controls, inspect arbitrary storage, or install code in it.
+    // Player commands require an explicit user action and revalidate the current recording.
     internal sealed class NetEaseBridgeReader : IDisposable
     {
         internal const int Port = 9223;
-        internal const string ReadExpression = "(async()=>{if(!window.channel||!window.channel.deData)return null;const raw=localStorage.getItem('playingInfo'),last=localStorage.getItem('lastPlaying');if(!raw||!last)return null;const p=JSON.parse(await window.channel.deData(raw)),q=JSON.parse(await window.channel.deData(last));const b=document.querySelector('[aria-label=\"播放进度调节\"]'),i=b&&b.querySelector('input[type=\"range\"]');if(!i||raw!==localStorage.getItem('playingInfo')||String(p.resourceTrackId)!==String(q.trackId))return null;const position=Number(i.value),duration=Number(i.max);if(Math.abs(duration-Number(p.resourceDuration))>.001||Math.abs(duration-Number(q.resourceDuration))>.001)return null;const state=({'2':'Playing','1':'Pause','0':'Stop','-1':'End'})[String(p.playingState)];const track=p.curTrack||p.curVoice||{};return {id:String(p.resourceTrackId||''),title:p.resourceName,artist:(p.resourceArtists||[]).map(x=>typeof x==='string'?x:x.name).join(' / '),album:track.album&&track.album.name||'',position,duration,state};})()";
+        private const string ReadRecording = "(async()=>{if(!window.channel||!window.channel.deData)return null;const raw=localStorage.getItem('playingInfo'),last=localStorage.getItem('lastPlaying');if(!raw||!last)return null;const p=JSON.parse(await window.channel.deData(raw)),q=JSON.parse(await window.channel.deData(last));const id=String(p.resourceTrackId||'');if(!/^[1-9][0-9]{0,18}$/.test(id)||id!==String(q.trackId)||raw!==localStorage.getItem('playingInfo')||last!==localStorage.getItem('lastPlaying'))return null;";
+        private const string ReadPlayback = ReadRecording + "const b=document.querySelector('[aria-label=\"播放进度调节\"]'),i=b&&b.querySelector('input[type=\"range\"]');if(!i)return null;const position=Number(i.value),duration=Number(i.max);if(Math.abs(duration-Number(p.resourceDuration))>.001||Math.abs(duration-Number(q.resourceDuration))>.001)return null;";
+        internal const string ReadExpression = ReadPlayback + "const state=({'2':'Playing','1':'Pause','0':'Stop','-1':'End'})[String(p.playingState)];const track=p.curTrack||p.curVoice||{};const album=track.album||{};return {id:String(p.resourceTrackId||''),title:p.resourceName,artist:(p.resourceArtists||[]).map(x=>typeof x==='string'?x:x.name).join(' / '),album:album.name||'',cover:album.picUrl||album.blurPicUrl||'',position,duration,state,seek:!i.disabled&&b.getAttribute('aria-disabled')!=='true'};})()";
         private readonly HttpClient http;
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 262144 };
         private readonly NetEaseProgressClock progressClock = new NetEaseProgressClock();
         private ClientWebSocket socket;
         private int commandId;
@@ -49,17 +49,8 @@ namespace MusicBar
                         if (sample != null) return sample;
                         Reset();
                     }
-                    string response = await http.GetStringAsync("http://127.0.0.1:" + Port + "/json/list").ConfigureAwait(false);
-                    object[] pages = json.DeserializeObject(response) as object[];
-                    if (pages == null) return null;
-                    int tried = 0;
-                    foreach (object page in pages)
+                    foreach (Uri uri in await ReadPlayerSocketsAsync(timeout.Token).ConfigureAwait(false))
                     {
-                        var entry = page as IDictionary<string, object>;
-                        if (entry == null || Text(entry, "type") != "page" || !IsPlayerPage(Text(entry, "url"))) continue;
-                        Uri uri;
-                        if (!TrySocketUri(Text(entry, "webSocketDebuggerUrl"), out uri)) continue;
-                        if (++tried > 3) break;
                         socket = new ClientWebSocket();
                         await socket.ConnectAsync(uri, timeout.Token).ConfigureAwait(false);
                         var sample = await ReadSocketAsync(timeout.Token).ConfigureAwait(false);
@@ -77,31 +68,129 @@ namespace MusicBar
 
         private async Task<MusicSnapshot> ReadSocketAsync(CancellationToken token)
         {
-            int id = ++commandId;
-            byte[] command = Encoding.UTF8.GetBytes(json.Serialize(new { id, method = "Runtime.evaluate", @params = new { expression = ReadExpression, returnByValue = true, awaitPromise = true } }));
+            var remote = await EvaluateAsync(socket, ++commandId, ReadExpression, token).ConfigureAwait(false);
+            return progressClock.Observe(ParseSample(Child(remote, "value"), DateTime.UtcNow));
+        }
+
+        private async Task<List<Uri>> ReadPlayerSocketsAsync(CancellationToken token)
+        {
+            using (var response = await http.GetAsync("http://127.0.0.1:" + Port + "/json/list", token).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                var parser = new JavaScriptSerializer { MaxJsonLength = 262144 };
+                var pages = parser.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false)) as object[];
+                var sockets = new List<Uri>();
+                if (pages != null) foreach (object page in pages)
+                {
+                    var entry = page as IDictionary<string, object>;
+                    Uri uri;
+                    if (entry == null || Text(entry, "type") != "page" || !IsPlayerPage(Text(entry, "url")) ||
+                        !TrySocketUri(Text(entry, "webSocketDebuggerUrl"), out uri)) continue;
+                    sockets.Add(uri);
+                    if (sockets.Count == 3) break;
+                }
+                return sockets;
+            }
+        }
+
+        internal async Task<bool> TrySeekAsync(MusicSnapshot track, double fraction, CancellationToken lifetime)
+        {
+            if (disposed || !track.NetEaseCanSeek || !MusicSnapshot.ValidNetEaseTrackId(track.PlatformTrackId) ||
+                !Finite(fraction) || fraction < 0 || fraction > 1 || !Finite(track.DurationSeconds) ||
+                track.DurationSeconds <= 0 || !OwnsListener(Port)) return false;
+
+            var expression = ReadPlayback +
+                "if(String(p.resourceTrackId)!=='" + track.PlatformTrackId + "'||Math.abs(duration-" +
+                track.DurationSeconds.ToString("R", CultureInfo.InvariantCulture) + ")>.001||i.disabled||b.getAttribute('aria-disabled')==='true')return null;" +
+                "const setValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;" +
+                "setValue.call(i,String(duration*" + fraction.ToString("R", CultureInfo.InvariantCulture) + "));" +
+                "i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));return true;})()";
+            object value = await RunPlayerCommandAsync(expression, lifetime).ConfigureAwait(false);
+            return value is bool && (bool)value;
+        }
+
+        internal async Task<DesktopFavoriteState> FavoriteAsync(MusicSnapshot track, bool toggle, CancellationToken lifetime)
+        {
+            string expression = FavoriteExpression(track, toggle);
+            if (disposed || expression == null || !OwnsListener(Port)) return DesktopFavoriteState.Unavailable;
+            object value = await RunPlayerCommandAsync(expression, lifetime).ConfigureAwait(false);
+            switch (value as string)
+            {
+                case "on": return DesktopFavoriteState.Favorited;
+                case "off": return DesktopFavoriteState.NotFavorited;
+                case "unknown": return DesktopFavoriteState.Unknown;
+                default: return DesktopFavoriteState.Unavailable;
+            }
+        }
+
+        internal static string FavoriteExpression(MusicSnapshot track, bool toggle)
+        {
+            if (track == null || track.Player != MusicPlayer.NetEase || !track.HasTrack ||
+                !string.IsNullOrEmpty(track.PlatformTrackId) && !MusicSnapshot.ValidNetEaseTrackId(track.PlatformTrackId) ||
+                string.IsNullOrEmpty(track.PlatformTrackId) && string.IsNullOrWhiteSpace(track.Artist)) return null;
+            string expected = new JavaScriptSerializer().Serialize(new { id = track.PlatformTrackId, title = track.Title, artist = track.Artist });
+            return ReadRecording + "const expected=" + expected + ";" +
+                "const norm=s=>String(s||'').normalize('NFKC').trim().replace(/\\s+/g,' ').toLowerCase();" +
+                "const artist=s=>norm(s).replace(/\\s*[/&、]\\s*/g,'/');" +
+                "const activeArtists=(p.resourceArtists||[]).map(a=>typeof a==='string'?a:a.name).join('/');" +
+                "if(expected.id?id!==expected.id:norm(p.resourceName)!==norm(expected.title)||artist(activeArtists)!==artist(expected.artist))return null;" +
+                "const controls=[...document.querySelectorAll('#page_pc_mini_bar button[data-testid=\"tid_redstar_btn\"]')].filter(e=>{const r=e.getBoundingClientRect();return !e.disabled&&e.getAttribute('aria-disabled')!=='true'&&r.width>0&&r.height>0&&getComputedStyle(e).visibility==='visible';});" +
+                "if(controls.length!==1)return null;const heart=controls[0],icon=heart.querySelector('[title],[aria-label]');" +
+                "const label=heart.title||heart.getAttribute('aria-label')||(icon&&(icon.title||icon.getAttribute('aria-label')))||'';const pressed=heart.getAttribute('aria-pressed');" +
+                "const state=pressed==='true'||/^(取消喜欢|已喜欢|unlike)/i.test(label)?'on':pressed==='false'||/^(喜欢|like)/i.test(label)?'off':'unknown';" +
+                (toggle ? "heart.click();" : "") + "return state;})()";
+        }
+
+        private async Task<object> RunPlayerCommandAsync(string expression, CancellationToken lifetime)
+        {
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime))
+            {
+                timeout.CancelAfter(1200);
+                foreach (Uri uri in await ReadPlayerSocketsAsync(timeout.Token).ConfigureAwait(false))
+                {
+                    using (var commandSocket = new ClientWebSocket())
+                    {
+                        await commandSocket.ConnectAsync(uri, timeout.Token).ConfigureAwait(false);
+                        var result = await EvaluateAsync(commandSocket, 1, expression, timeout.Token).ConfigureAwait(false);
+                        // A missing reply may follow an accepted click. Only a confirmed null
+                        // result lets us continue looking for the player on another page.
+                        if (result == null) return null;
+                        object value;
+                        if (result.TryGetValue("value", out value) && value != null) return value;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static async Task<IDictionary<string, object>> EvaluateAsync(ClientWebSocket connection, int id, string expression, CancellationToken token)
+        {
+            var parser = new JavaScriptSerializer { MaxJsonLength = 262144 };
+            byte[] command = Encoding.UTF8.GetBytes(parser.Serialize(new { id, method = "Runtime.evaluate", @params = new { expression, returnByValue = true, awaitPromise = true } }));
             var started = Stopwatch.StartNew();
-            await socket.SendAsync(new ArraySegment<byte>(command), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+            await connection.SendAsync(new ArraySegment<byte>(command), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
             byte[] buffer = new byte[8192];
             while (!token.IsCancellationRequested)
             {
-                var bytes = new System.IO.MemoryStream();
-                WebSocketReceiveResult part;
-                do
+                IDictionary<string, object> message;
+                using (var bytes = new System.IO.MemoryStream())
                 {
-                    part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
-                    if (part.MessageType != WebSocketMessageType.Text) return null;
-                    bytes.Write(buffer, 0, part.Count);
-                    if (bytes.Length > 262144) return null;
-                } while (!part.EndOfMessage);
-                var message = json.DeserializeObject(Encoding.UTF8.GetString(bytes.ToArray())) as IDictionary<string, object>;
-                bytes.Dispose();
+                    WebSocketReceiveResult part;
+                    do
+                    {
+                        part = await connection.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
+                        if (part.MessageType != WebSocketMessageType.Text) return null;
+                        bytes.Write(buffer, 0, part.Count);
+                        if (bytes.Length > 262144) return null;
+                    } while (!part.EndOfMessage);
+                    message = parser.DeserializeObject(Encoding.UTF8.GetString(bytes.ToArray())) as IDictionary<string, object>;
+                }
                 if (message == null || Number(message, "id") != id) continue;
                 // Reject delayed samples: they must never get a fresh timestamp.
                 if (started.ElapsedMilliseconds > 600) return null;
                 var result = Child(message, "result");
                 if (result == null || result.ContainsKey("exceptionDetails")) return null;
-                var remote = Child(result, "result");
-                return progressClock.Observe(ParseSample(remote == null ? null : Child(remote, "value"), DateTime.UtcNow));
+                return Child(result, "result");
             }
             return null;
         }
@@ -114,10 +203,13 @@ namespace MusicBar
             if (title.Length == 0 || !MusicSnapshot.ValidNetEaseTrackId(trackId) || !Finite(position) || !Finite(duration) ||
                 position < 0 || duration <= 0 || position > duration + 1 || duration > 86400 ||
                 (state != "Playing" && state != "Pause" && state != "Stop" && state != "End")) return null;
+            object seek;
             return new MusicSnapshot
             {
                 Player = MusicPlayer.NetEase, Title = title, Artist = Text(sample, "artist").Trim(), Album = Text(sample, "album").Trim(),
+                DesktopArtworkUrl = Text(sample, "cover").Trim(),
                 PlatformTrackId = trackId,
+                NetEaseCanSeek = sample.TryGetValue("seek", out seek) && seek is bool && (bool)seek,
                 PositionSeconds = Math.Min(position, duration), DurationSeconds = duration,
                 IsPlaying = state == "Playing", HasTimeline = true, InterpolateTimeline = false,
                 TimestampUtc = capturedUtc, Status = (state == "Playing" ? "播放中" : "已暂停") + " · 网易云音乐 · 本机真实进度"

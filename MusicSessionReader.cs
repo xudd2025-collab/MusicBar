@@ -9,14 +9,14 @@ using Windows.Media.Control;
 namespace MusicBar
 {
     // Windows media sessions plus the current NetEase client's local read-only bridge.
-    public sealed class MusicSessionReader : IDisposable
+    public sealed partial class MusicSessionReader : IDisposable
     {
         private const int ReadTimeoutMilliseconds = 3200;
         private const double MaximumTrustedTimelineAgeSeconds = 5;
         private readonly object _sync = new object();
         private readonly CancellationTokenSource _lifetime = new CancellationTokenSource();
         private readonly Dictionary<string, TimelineAnchor> _anchors = new Dictionary<string, TimelineAnchor>(StringComparer.OrdinalIgnoreCase);
-        private GlobalSystemMediaTransportControlsSessionManager _manager;
+        private volatile GlobalSystemMediaTransportControlsSessionManager _manager;
         private Task<MusicSnapshot> _readTask;
         private DateTime _managerRetryUtc = DateTime.MinValue;
         private string _lastManagerError = "";
@@ -93,6 +93,7 @@ namespace MusicBar
                 {
                     session.BodianLyrics = bar.BodianLyrics;
                     session.PlatformTrackId = bar.PlatformTrackId;
+                    session.DesktopArtworkUrl = bar.DesktopArtworkUrl;
                 }
                 return session;
             }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.IO;
 using System.Xml;
@@ -30,6 +31,15 @@ namespace MusicBar
         private static readonly Regex CreditLine = new Regex(
             @"\A(?:作词|作曲|编曲|制作人|词|曲|演唱|歌手|混音|母带|录音|和声|吉他|钢琴|贝斯|鼓|监制|出品|发行|lyrics|composer|arranger|producer|written\s+by)\s*[:：]",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        private static readonly Regex WritingSystems = new Regex(
+            @"(?<Latin>[A-Za-z\u00c0-\u024f\u1e00-\u1eff])|(?<Han>[\u3400-\u9fff\uf900-\ufaff])|" +
+            @"(?<Kana>[\u3040-\u30ff\uff66-\uff9d])|(?<Hangul>[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af])|" +
+            @"(?<Cyrillic>[\u0400-\u052f])|(?<Greek>[\u0370-\u03ff\u1f00-\u1fff])|(?<Arabic>[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff])|" +
+            @"(?<Hebrew>[\u0590-\u05ff])|(?<Devanagari>[\u0900-\u097f])|(?<Thai>[\u0e00-\u0e7f])|(?<Tibetan>[\u0f00-\u0fff])|\p{L}",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly int HanGroup = WritingSystems.GroupNumberFromName("Han");
+        private static readonly int KanaGroup = WritingSystems.GroupNumberFromName("Kana");
+        private static readonly int WritingSystemCount = WritingSystems.GetGroupNumbers().Length;
 
         internal static bool IsNonVocalCue(string text)
         {
@@ -200,7 +210,7 @@ namespace MusicBar
                 if (covered == body.Length && words.Count > 0)
                     timed.Lines.Add(new LyricLine(start / 1000, text) { EndSeconds = (start + duration) / 1000, Words = words });
             }
-            timed.Lines.Sort(delegate(LyricLine a, LyricLine b) { return a.Seconds.CompareTo(b.Seconds); });
+            timed.Lines = timed.Lines.OrderBy(line => line.Seconds).ToList();
             var plain = new List<string>();
             foreach (LyricLine line in timed.Lines) if (!IsNonVocalCue(line.Text)) plain.Add(line.Text);
             timed.PlainText = string.Join(Environment.NewLine, plain);
@@ -239,9 +249,13 @@ namespace MusicBar
             if (document == null) return;
             if (document.Lines == null) document.Lines = new List<LyricLine>();
             if (document.TranslationLines == null) document.TranslationLines = new List<LyricLine>();
+            bool existingMapping = ValidTranslationMapping(document);
+            if (document.HasEmbeddedTranslation && existingMapping) return;
+            LyricDocument translated = Parse(document.Translation);
+            List<LyricLine> embedded = ExtractEmbeddedTranslation(document, translated, existingMapping);
             // Persisted mappings can come from a verified recording in another
             // catalog. Retain them when their original timestamps still match.
-            if (!string.IsNullOrWhiteSpace(document.Translation) && ValidTranslationMapping(document))
+            if (embedded == null && !string.IsNullOrWhiteSpace(document.Translation) && existingMapping)
             {
                 var cleaned = new List<LyricLine>(document.Lines.Count);
                 for (int i = 0; i < document.Lines.Count; i++)
@@ -263,26 +277,22 @@ namespace MusicBar
                 }
                 return;
             }
-            List<LyricLine> aligned = new List<LyricLine>(document.Lines.Count);
-            foreach (LyricLine line in document.Lines) aligned.Add(new LyricLine(line.Seconds, ""));
-            if (string.IsNullOrWhiteSpace(document.Translation))
+            List<LyricLine> aligned = embedded ?? document.Lines.Select(line => new LyricLine(line.Seconds, "")).ToList();
+            if (embedded == null && (document.Lines.Count == 0 || !translated.HasTimedLyrics))
             {
                 document.TranslationLines = aligned;
-                if (string.IsNullOrWhiteSpace(document.TranslationStatus))
+                if (!string.IsNullOrWhiteSpace(document.Translation))
+                    document.TranslationStatus = document.Lines.Count == 0 ? "原文没有时间轴，无法逐行同步译文" : "译文没有时间轴，无法逐行同步";
+                else if (string.IsNullOrWhiteSpace(document.TranslationStatus))
                     document.TranslationStatus = document.Source != null && document.Source.StartsWith("本地", StringComparison.Ordinal)
                         ? "本地歌词没有提供译文" : "平台未提供译文";
-                return;
-            }
-            LyricDocument translated = Parse(document.Translation);
-            if (document.Lines.Count == 0 || !translated.HasTimedLyrics)
-            {
-                document.TranslationLines = aligned;
-                document.TranslationStatus = document.Lines.Count == 0 ? "原文没有时间轴，无法逐行同步译文" : "译文没有时间轴，无法逐行同步";
                 return;
             }
             int matched = 0;
             for (int originalIndex = 0; originalIndex < document.Lines.Count; originalIndex++)
             {
+                if (aligned[originalIndex].Text.Length > 0) { matched++; continue; }
+                if (!translated.HasTimedLyrics) continue;
                 LyricLine original = document.Lines[originalIndex];
                 if (string.IsNullOrWhiteSpace(original.Text)) continue;
                 double lower = original.Seconds - 0.35, upper = original.Seconds + 0.35;
@@ -330,6 +340,123 @@ namespace MusicBar
             ApplyWordTiming(document, string.IsNullOrEmpty(document.TranslationWordTiming) ? document.Translation : document.TranslationWordTiming, true);
             if (string.IsNullOrWhiteSpace(document.TranslationSource)) document.TranslationSource = document.Source ?? "随歌词提供的译文";
             document.TranslationStatus = matched > 0 ? "平台译文已连接（" + matched + " 行）" : "译文时间轴与原文不匹配，暂不显示";
+            document.HasEmbeddedTranslation = embedded != null;
+        }
+
+        private static List<LyricLine> ExtractEmbeddedTranslation(LyricDocument document, LyricDocument separate, bool existingMapping)
+        {
+            List<LyricLine> lines = document.Lines;
+            if (lines.Count < 6 || existingMapping && !separate.HasTimedLyrics) return null;
+            var scripts = new int[lines.Count];
+            for (int i = 0; i < lines.Count; i++)
+                scripts[i] = IsNonVocalCue(lines[i].Text) ? -1 : DominantWritingSystem(lines[i].Text);
+            var captions = new string[lines.Count];
+            bool found = false;
+            for (int blockStart = 0; blockStart < lines.Count;)
+            {
+                if (scripts[blockStart] < 0) { blockStart++; continue; }
+                int blockEnd = blockStart + 1;
+                while (blockEnd < lines.Count && scripts[blockEnd] >= 0) blockEnd++;
+                int firstRejectedEnd = 0;
+                for (int start = blockStart; start + 1 < blockEnd;)
+                {
+                    int end = start, confirmed = 0, shortGaps = 0, independentWordTimings = 0;
+                    double shortestGap = double.MaxValue, longestGap = 0;
+                    int originalScript = scripts[start], captionScript = scripts[start + 1];
+                    while (end + 1 < blockEnd && scripts[end] == originalScript && scripts[end + 1] == captionScript)
+                    {
+                        LyricLine original = lines[end], caption = lines[end + 1];
+                        string captionText = WithoutRepeatedOriginal(original.Text, caption.Text);
+                        if (captionText.Length == 0) break;
+                        double gap = caption.Seconds - original.Seconds;
+                        bool corroborated = MatchesSeparateTranslation(separate, original, caption, captionText);
+                        bool differentScripts = originalScript != 0 && captionScript != 0 && originalScript != captionScript;
+                        if (!corroborated && (!differentScripts || !separate.HasTimedLyrics && gap > 8)) break;
+                        if (corroborated) confirmed++;
+                        if (gap <= 2.5) shortGaps++;
+                        if (caption.Words != null && caption.Words.Count > 0) independentWordTimings++;
+                        shortestGap = Math.Min(shortestGap, gap);
+                        longestGap = Math.Max(longestGap, gap);
+                        end += 2;
+                    }
+                    int pairs = (end - start) / 2;
+                    // A separate translation confirms the phase even if the packed
+                    // captions have late stamps. Without that evidence, accept only
+                    // a sustained alternating block with dense or simultaneous pairs.
+                    bool corroboratedRun = confirmed >= 3 && confirmed * 2 >= pairs;
+                    bool packedBlock = !separate.HasTimedLyrics && start == blockStart && end == blockEnd &&
+                        pairs >= 6 && shortGaps * 3 >= pairs * 2 && independentWordTimings == 0 &&
+                        (longestGap < .001 || longestGap - shortestGap >= .15);
+                    if (corroboratedRun || packedBlock)
+                    {
+                        for (int i = start; i < end; i += 2)
+                            captions[i] = WithoutRepeatedOriginal(lines[i].Text, lines[i + 1].Text);
+                        found = true;
+                        start = end;
+                        firstRejectedEnd = 0;
+                    }
+                    else if (!separate.HasTimedLyrics) break;
+                    else if (firstRejectedEnd > start)
+                    {
+                        // Both phases of this alternating section were considered.
+                        start = Math.Max(start + 1, Math.Min(firstRejectedEnd, end) - 1);
+                        firstRejectedEnd = 0;
+                    }
+                    else
+                    {
+                        firstRejectedEnd = end;
+                        start++;
+                    }
+                }
+                blockStart = blockEnd;
+            }
+            if (!found) return null;
+
+            var originals = new List<LyricLine>(lines.Count);
+            var aligned = new List<LyricLine>(lines.Count);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                originals.Add(lines[i]);
+                aligned.Add(new LyricLine(lines[i].Seconds, captions[i] ?? ""));
+                if (captions[i] != null) i++;
+            }
+            document.Lines = originals;
+            return aligned;
+        }
+
+        private static bool MatchesSeparateTranslation(LyricDocument separate, LyricLine original, LyricLine caption, string text)
+        {
+            for (int i = separate.FindLine(original.Seconds + .350001); i >= 0; i--)
+            {
+                LyricLine reference = separate.Lines[i];
+                double toOriginal = Math.Abs(reference.Seconds - original.Seconds);
+                if (toOriginal > .350001) break;
+                // A separate row stamped on the caption itself could merely be
+                // another copy of a sung line. Confirm against the original onset.
+                if ((caption.Seconds == original.Seconds || toOriginal < Math.Abs(reference.Seconds - caption.Seconds)) &&
+                    string.Equals(WithoutRepeatedOriginal(original.Text, reference.Text), text, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private static int DominantWritingSystem(string text)
+        {
+            var counts = new int[WritingSystemCount];
+            int letters = 0;
+            foreach (Match match in WritingSystems.Matches(text))
+            {
+                if (!char.IsLetter(text, match.Index)) continue;
+                letters++;
+                for (int i = 1; i < counts.Length; i++)
+                    if (match.Groups[i].Success) { counts[i]++; break; }
+            }
+            // Japanese lines can contain both kanji and kana. Han by itself
+            // cannot distinguish Chinese from a Japanese line without kana.
+            if (counts[KanaGroup] > 0) { counts[KanaGroup] += counts[HanGroup]; counts[HanGroup] = 0; }
+            if (letters == 0) return 0;
+            for (int i = 1; i < counts.Length; i++)
+                if (counts[i] * 3 >= letters * 2) return i;
+            return 0;
         }
 
         public static string GetTranslationForLine(LyricDocument document, int originalIndex)
@@ -338,7 +465,7 @@ namespace MusicBar
                 string.IsNullOrWhiteSpace(document.Lines[originalIndex].Text)) return "";
             if (document.TranslationLines == null || document.TranslationLines.Count != document.Lines.Count)
                 EnsureTranslation(document);
-            if (document.TranslationLines == null || originalIndex >= document.TranslationLines.Count) return "";
+            if (document.TranslationLines == null || originalIndex >= document.TranslationLines.Count || originalIndex >= document.Lines.Count) return "";
             LyricLine translated = document.TranslationLines[originalIndex];
             return translated != null && Math.Abs(translated.Seconds - document.Lines[originalIndex].Seconds) < .000001 ? WithoutRepeatedOriginal(document.Lines[originalIndex].Text, translated.Text) : "";
         }

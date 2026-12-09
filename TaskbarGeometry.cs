@@ -567,6 +567,82 @@ namespace MusicBar
 
     internal static class OverlayNative
     {
+        private const uint PreviousInZOrder = 3;
+
+        internal static void PlaceAboveDesktop(IntPtr window)
+        {
+            IntPtr desktop = GetShellWindow();
+            if (desktop == IntPtr.Zero) return;
+
+            const string desktopViewClass = "SHELLDLL_DefView";
+            if (FindWindowEx(desktop, IntPtr.Zero, desktopViewClass, null) == IntPtr.Zero)
+            {
+                // Explorer can put the desktop view in a separate top-level WorkerW.
+                IntPtr worker = IntPtr.Zero;
+                while ((worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null)) != IntPtr.Zero)
+                {
+                    if (!IsWindowVisible(worker) || FindWindowEx(worker, IntPtr.Zero, desktopViewClass, null) == IntPtr.Zero) continue;
+                    desktop = worker;
+                    break;
+                }
+            }
+
+            IntPtr aboveDesktop = GetWindow(desktop, PreviousInZOrder);
+            if (aboveDesktop == window) return;
+
+            const long topmostStyle = 0x00000008;
+            var notTopmost = new IntPtr(-2);
+            if (aboveDesktop == IntPtr.Zero || (GetExtendedStyle(aboveDesktop).ToInt64() & topmostStyle) != 0)
+                aboveDesktop = notTopmost;
+            const uint noSize = 0x0001, noMove = 0x0002, noActivate = 0x0010, noOwnerZOrder = 0x0200;
+            SetWindowPos(window, aboveDesktop, 0, 0, 0, 0, noSize | noMove | noActivate | noOwnerZOrder);
+        }
+
+        internal static bool IsCoveredByWindow(IntPtr window, Rectangle area)
+        {
+            const int extendedFrameBounds = 9, cloakedAttribute = 14;
+            const long layeredAndTransparent = 0x00080020;
+            IntPtr above = GetWindow(window, PreviousInZOrder);
+            // Limit the walk in case the window list changes during enumeration.
+            for (int count = 0; above != IntPtr.Zero && count < 512; count++, above = GetWindow(above, PreviousInZOrder))
+            {
+                Rect bounds;
+                if (!IsWindowVisible(above) || IsIconic(above) || !GetWindowRect(above, out bounds) || !area.IntersectsWith(bounds.ToRectangle())) continue;
+                if ((GetExtendedStyle(above).ToInt64() & layeredAndTransparent) == layeredAndTransparent) continue;
+                int cloak;
+                if (DwmGetWindowAttribute(above, cloakedAttribute, out cloak, sizeof(int)) == 0 && cloak != 0) continue;
+                Rect visibleBounds;
+                if (DwmGetWindowAttribute(above, extendedFrameBounds, out visibleBounds, Marshal.SizeOf(typeof(Rect))) == 0)
+                    bounds = visibleBounds;
+                if (area.IntersectsWith(bounds.ToRectangle())) return true;
+            }
+            return false;
+        }
+
+        internal static bool PresentLayeredWindow(IntPtr handle, Bitmap bitmap, System.Drawing.Point location)
+        {
+            IntPtr screen = GetDC(IntPtr.Zero);
+            IntPtr memory = IntPtr.Zero, nativeBitmap = IntPtr.Zero, previous = IntPtr.Zero;
+            try
+            {
+                memory = CreateCompatibleDC(screen);
+                nativeBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+                previous = SelectObject(memory, nativeBitmap);
+                var destination = new Point(location.X, location.Y);
+                var source = new Point(0, 0);
+                var size = new Size(bitmap.Width, bitmap.Height);
+                var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
+                return UpdateLayeredWindow(handle, screen, ref destination, ref size, memory, ref source, 0, ref blend, 2);
+            }
+            finally
+            {
+                if (previous != IntPtr.Zero && memory != IntPtr.Zero) SelectObject(memory, previous);
+                if (nativeBitmap != IntPtr.Zero) DeleteObject(nativeBitmap);
+                if (memory != IntPtr.Zero) DeleteDC(memory);
+                if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
+            }
+        }
+
         internal delegate bool EnumWindowProcedure(IntPtr window, IntPtr parameter);
         [StructLayout(LayoutKind.Sequential)] internal struct Point
         {
@@ -765,6 +841,9 @@ namespace MusicBar
 
         [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowProcedure callback, IntPtr parameter);
         [DllImport("user32.dll")] internal static extern bool EnumChildWindows(IntPtr window, EnumWindowProcedure callback, IntPtr parameter);
+        [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
         [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
@@ -779,6 +858,7 @@ namespace MusicBar
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
         [DllImport("user32.dll", EntryPoint = "GetWindowLong")] private static extern int GetWindowLong32(IntPtr window, int index);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtr64(IntPtr window, int index);
         [DllImport("user32.dll", EntryPoint = "SetWindowLong")] private static extern int SetWindowLong32(IntPtr window, int index, int value);

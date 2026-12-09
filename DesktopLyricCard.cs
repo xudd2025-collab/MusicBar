@@ -1,0 +1,1413 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace MusicBar
+{
+    internal sealed class DesktopLyricCard : Form
+    {
+        private readonly LyricController controller;
+        private readonly bool taskbarPopup;
+        private AppSettings Settings { get { return controller.Settings; } }
+        private readonly Timer lockTimer = new Timer();
+        private readonly Timer animationTimer = new Timer { Interval = 20 };
+        private readonly Timer resizeTimer = new Timer { Interval = 32 };
+        private readonly Stopwatch frameClock = Stopwatch.StartNew();
+        private readonly Stopwatch idleClock = new Stopwatch();
+        private Rectangle cardBounds, dragBounds, dragWorkArea;
+        private Point dragOrigin;
+        private bool seeking;
+        private double seekFraction;
+        private string seekingTrack;
+        private long seekPreviewUntil, transportReleasedAt;
+        private const int TransportReleaseMilliseconds = 160;
+        private const int LockAnimationMilliseconds = 220, HoverAnimationMilliseconds = 140;
+        private const int PopupWidth = 326, PopupHeight = 120;
+        private long lockAnimationStartedAt, hoverStartedAt, coverOpenedAt = -SystemInformation.DoubleClickTime;
+        private float lockAnimationFrom, hoverFrom;
+        private int popupLift;
+        private bool lockAnimating, animateCoverClick, coverHovered, coverPressed;
+        private bool closeHovered, closePressed;
+        private Rectangle coverHit, backdropCover;
+        private DesktopMediaCommand pressedTransport, animatedTransport;
+        private float previousTransportMotion;
+        private bool previousSeeking;
+        private Corner dragCorner;
+        private bool locked, dragging, positionDirty, autoLock, readingMedia, sending;
+        private bool readingFavorite;
+        private DesktopFavoriteState favoriteState;
+        private int lockDelayMilliseconds = AppSettings.DefaultDesktopCardAutoLockSeconds * 1000;
+        private int visibilityRevision;
+        private long nextFrame, nextMedia, nextArtwork, nextCoverCheck, nextFavoriteCheck;
+        private bool compactCoverObscured;
+        private string trackKey = "", artworkUrl = "";
+        private Bitmap artwork;
+        private Color artworkTint;
+        private DesktopMediaCommand commands;
+        private Bitmap surface, backdrop, backdropArtwork;
+        private bool backdropLight, backdropShowsSong, needsPresent = true, previousPlaying, previousTimeline, previousShowSong;
+        private float backdropOpenness, backdropCoverPulse;
+        private int backdropOpacity, previousOriginalX, previousTranslationX, previousProgress, previousSeconds, previousDuration;
+        private string previousTitle, previousArtist;
+        private MusicPlayer previousPlayer;
+        private DesktopMediaCommand previousCommands;
+        private readonly LyricRow originalRow = new LyricRow(), translationRow = new LyricRow();
+
+        private CardLayout GetLayout()
+        {
+            return new CardLayout(cardBounds.Size, Settings.DesktopCardFontSize, Settings.DesktopCardTranslationFontSize, taskbarPopup);
+        }
+
+        private enum Corner { None, TopLeft, TopRight, BottomLeft, BottomRight }
+
+        internal DesktopLyricCard(LyricController controller) : this(controller, false) { }
+
+        internal DesktopLyricCard(LyricController controller, bool taskbarPopup)
+        {
+            this.controller = controller;
+            this.taskbarPopup = taskbarPopup;
+            Text = taskbarPopup ? "MusicBar 任务栏播放卡片" : "MusicBar 桌面歌词";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = taskbarPopup;
+            SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
+            lockTimer.Tick += delegate
+            {
+                long remaining = lockDelayMilliseconds - idleClock.ElapsedMilliseconds;
+                if (remaining <= 0) SetLocked(true, false);
+                else lockTimer.Interval = (int)remaining;
+            };
+            animationTimer.Tick += delegate
+            {
+                long elapsed = frameClock.ElapsedMilliseconds;
+                if (LockAnimationProgress(elapsed) >= 1)
+                {
+                    lockAnimating = false;
+                    if (locked)
+                    {
+                        popupLift = 0;
+                        if (taskbarPopup)
+                        {
+                            HideTaskbarPopup();
+                            return;
+                        }
+                    }
+                    if (HoverAmount(elapsed) == (coverHovered ? 1f : 0f)) animationTimer.Stop();
+                }
+                Render(false);
+            };
+            resizeTimer.Tick += delegate { resizeTimer.Stop(); Render(false); };
+            controller.PlaybackFrame += OnPlaybackFrame;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= 0x00080000 | 0x00000080 | 0x08000000; // LAYERED, TOOLWINDOW, NOACTIVATE
+                parameters.ClassStyle |= 0x0008; // CS_DBLCLKS
+                return parameters;
+            }
+        }
+
+        internal Bitmap CurrentArtwork
+        {
+            get { return trackKey == controller.Snapshot.PlaybackKey ? artwork : null; }
+        }
+
+        internal event Action<string, Bitmap> ArtworkLoaded;
+
+        internal void UseArtwork(string key, Bitmap image)
+        {
+            if (IsDisposed || taskbarPopup && !Visible || key != controller.Snapshot.PlaybackKey) return;
+            if (trackKey != key) ResetTrack(key);
+            if (artwork != null) return;
+            SetArtwork(new Bitmap(image));
+            if (Visible && !resizeTimer.Enabled) Render(false);
+        }
+
+        internal void ToggleTaskbarPopup(Rectangle anchor, Bitmap albumCover)
+        {
+            if (Visible)
+            {
+                if (!locked) SetLocked(true, true);
+                return;
+            }
+            if (!controller.ShowPlayerTrack) return;
+            var work = Screen.FromRectangle(anchor).WorkingArea;
+            var size = new Size(Math.Min(work.Width, PopupWidth), Math.Min(work.Height, PopupHeight));
+            var layout = new CardLayout(size, 0, 0, true);
+            int left = Math.Max(work.Left, Math.Min(work.Right - size.Width, anchor.Left - layout.Pad));
+            int top = anchor.Top - size.Height - layout.Unit(6);
+            if (top < work.Top) top = anchor.Bottom + layout.Unit(6);
+            top = Math.Max(work.Top, Math.Min(work.Bottom - size.Height, top));
+            cardBounds = new Rectangle(new Point(left, top + size.Height - layout.CompactHeight), size);
+            ResetTrack(controller.Snapshot.PlaybackKey);
+            if (albumCover != null) SetArtwork(new Bitmap(albumCover));
+            autoLock = Settings.DesktopCardAutoLock;
+            locked = true;
+            lockAnimating = false;
+            compactCoverObscured = false;
+            lockAnimationFrom = 0;
+            OpenFromCover();
+            Show();
+        }
+
+        private void HideTaskbarPopup()
+        {
+            ++visibilityRevision;
+            EndDrag();
+            closeHovered = false;
+            lockTimer.Stop();
+            animationTimer.Stop();
+            Hide();
+            ResetTrack("");
+            ReleaseSurfaces();
+        }
+
+        internal void ApplySettings()
+        {
+            if (!Settings.DesktopCardEnabled)
+            {
+                if (Visible)
+                {
+                    ++visibilityRevision;
+                    EndDrag();
+                    lockTimer.Stop();
+                    animationTimer.Stop();
+                    Hide();
+                    if (!Settings.OverlayEnabled) ResetTrack("");
+                    ReleaseSurfaces();
+                }
+                return;
+            }
+            bool topMostChanged = TopMost != Settings.DesktopCardTopMost;
+            TopMost = Settings.DesktopCardTopMost;
+            int delay = Settings.DesktopCardAutoLockSeconds * 1000;
+            if (!Visible)
+            {
+                var work = Screen.PrimaryScreen.WorkingArea;
+                int width = Settings.DesktopCardWidth, height = Settings.DesktopCardHeight;
+                var saved = Settings.DesktopCardPositioned
+                    ? new Rectangle(Settings.DesktopCardX, Settings.DesktopCardY, width, height)
+                    : new Rectangle(work.Left + (work.Width - width) / 2, work.Bottom - height - 44, width, height);
+                cardBounds = FitToScreen(saved);
+                Bounds = cardBounds;
+                locked = false;
+                lockAnimating = coverHovered = coverPressed = false;
+                compactCoverObscured = false;
+                nextCoverCheck = 0;
+                popupLift = 0;
+                hoverFrom = 0;
+                coverOpenedAt = -SystemInformation.DoubleClickTime;
+                autoLock = Settings.DesktopCardAutoLock;
+                lockDelayMilliseconds = delay;
+                RestartLockTimer();
+                Render(true);
+                Show();
+                if (!TopMost) OverlayNative.PlaceAboveDesktop(Handle);
+                return;
+            }
+            if (topMostChanged && !TopMost) OverlayNative.PlaceAboveDesktop(Handle);
+            if (autoLock != Settings.DesktopCardAutoLock || lockDelayMilliseconds != delay)
+            {
+                autoLock = Settings.DesktopCardAutoLock;
+                lockDelayMilliseconds = delay;
+                RestartLockTimer();
+            }
+            Render(true);
+        }
+
+        private void OnPlaybackFrame(object sender, EventArgs args)
+        {
+            bool needsTaskbarArtwork = !taskbarPopup && Settings.OverlayEnabled && controller.ShowPlayerTrack && !controller.ManualMode;
+            if (IsDisposed || (!Visible && !needsTaskbarArtwork)) return;
+            if (taskbarPopup && !controller.ShowPlayerTrack)
+            {
+                HideTaskbarPopup();
+                return;
+            }
+            long elapsed = frameClock.ElapsedMilliseconds;
+            if (elapsed < nextFrame) return;
+            bool interactive = seeking || animatedTransport != DesktopMediaCommand.None &&
+                elapsed - transportReleasedAt < TransportReleaseMilliseconds;
+            nextFrame = elapsed + (interactive ? 32 : 75);
+            var track = controller.Snapshot;
+            var key = track.HasTrack ? track.PlaybackKey : "";
+            if (key != trackKey) ResetTrack(key);
+            if (artwork == null && artworkUrl != track.DesktopArtworkUrl)
+            {
+                artworkUrl = track.DesktopArtworkUrl;
+                if (artworkUrl.Length > 0) nextArtwork = nextMedia = 0;
+            }
+            if (Visible)
+            {
+                if (!controller.ShowPlayerTrack && seeking) CancelSeek();
+                if (!resizeTimer.Enabled && !animationTimer.Enabled) Render(false);
+            }
+            if (key.Length != 0 && !readingMedia && !sending && elapsed >= nextMedia &&
+                (Visible && !locked || artwork == null && elapsed >= nextArtwork))
+                RefreshMediaAsync(track, key, elapsed);
+            if (Visible && !locked && controller.ShowPlayerTrack && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
+                RefreshFavoriteAsync(track, key, elapsed);
+        }
+
+        private void ResetTrack(string key)
+        {
+            CancelSeek();
+            seekPreviewUntil = 0;
+            if (pressedTransport != DesktopMediaCommand.None) ReleaseTransport();
+            animatedTransport = DesktopMediaCommand.None;
+            trackKey = key;
+            artworkUrl = "";
+            SetArtwork(null);
+            commands = DesktopMediaCommand.None;
+            favoriteState = DesktopFavoriteState.Unavailable;
+            nextMedia = nextArtwork = nextFavoriteCheck = 0;
+            needsPresent = true;
+        }
+
+        private void SetArtwork(Bitmap image)
+        {
+            if (artwork != null) artwork.Dispose();
+            artwork = image;
+            artworkTint = image == null ? Color.Empty : SampleArtworkTint(image);
+        }
+
+        private static Color SampleArtworkTint(Bitmap image)
+        {
+            const int samples = 11;
+            int side = Math.Min(image.Width, image.Height);
+            int left = (image.Width - side) / 2, top = (image.Height - side) / 2;
+            double total = 0, red = 0, green = 0, blue = 0;
+            for (int y = 0; y < samples; y++)
+            {
+                for (int x = 0; x < samples; x++)
+                {
+                    var pixel = image.GetPixel(left + (2 * x + 1) * side / (2 * samples), top + (2 * y + 1) * side / (2 * samples));
+                    int min = Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)), max = Math.Max(pixel.R, Math.Max(pixel.G, pixel.B));
+                    double chroma = (max - min) / 255.0;
+                    // Give colored midtones more weight than black and white margins.
+                    double midtone = 1 - Math.Abs((max + min) / 255.0 - 1);
+                    double weight = pixel.A / 255.0 * (.18 + 5 * chroma * chroma) * (.3 + .7 * midtone);
+                    red += pixel.R * weight;
+                    green += pixel.G * weight;
+                    blue += pixel.B * weight;
+                    total += weight;
+                }
+            }
+            return total > 0 ? Color.FromArgb((int)(red / total + .5), (int)(green / total + .5), (int)(blue / total + .5)) : Color.Empty;
+        }
+
+        private async void RefreshMediaAsync(MusicSnapshot track, string key, long elapsed)
+        {
+            readingMedia = true;
+            int revision = visibilityRevision;
+            bool needArtwork = artwork == null && elapsed >= nextArtwork;
+            nextMedia = elapsed + 1600;
+            if (needArtwork) nextArtwork = elapsed + 30000;
+            try
+            {
+                using (var media = await controller.Reader.ReadDesktopMediaAsync(track, needArtwork, Settings.OnlineLyrics ? controller.Repository : null))
+                {
+                    if (IsDisposed || (!Visible && (taskbarPopup || !Settings.OverlayEnabled)) ||
+                        revision != visibilityRevision || key != trackKey || key != controller.Snapshot.PlaybackKey) return;
+                    if (commands != media.Commands || media.Artwork != null)
+                    {
+                        commands = media.Commands;
+                        if (media.Artwork != null)
+                        {
+                            if (artwork == null)
+                            {
+                                SetArtwork(media.Artwork);
+                                media.Artwork = null;
+                                if (ArtworkLoaded != null) ArtworkLoaded(key, artwork);
+                            }
+                        }
+                        if (Visible && !resizeTimer.Enabled) Render(false);
+                    }
+                }
+            }
+            finally { readingMedia = false; }
+        }
+
+        private async void RefreshFavoriteAsync(MusicSnapshot track, string key, long elapsed)
+        {
+            readingFavorite = true;
+            nextFavoriteCheck = elapsed + 3500;
+            int revision = visibilityRevision;
+            try
+            {
+                var state = await controller.Reader.ReadDesktopFavoriteAsync(track);
+                if (IsDisposed || !Visible || sending || revision != visibilityRevision || key != trackKey ||
+                    key != controller.Snapshot.PlaybackKey || !state.HasValue || favoriteState == state.Value) return;
+                favoriteState = state.Value;
+                Render(true);
+            }
+            finally { readingFavorite = false; }
+        }
+
+        private void RestartLockTimer()
+        {
+            lockTimer.Stop();
+            lockTimer.Interval = lockDelayMilliseconds;
+            idleClock.Restart();
+            if (autoLock && !locked) lockTimer.Start();
+        }
+
+        private void SetLocked(bool value, bool fromCover)
+        {
+            EndDrag();
+            long elapsed = frameClock.ElapsedMilliseconds;
+            lockAnimationFrom = LockOpenness(LockAnimationProgress(elapsed));
+            lockAnimationStartedAt = elapsed;
+            locked = value;
+            lockAnimating = true;
+            animateCoverClick = fromCover;
+            coverHovered = false;
+            hoverFrom = 0;
+            animationTimer.Start();
+            Cursor = Cursors.Default;
+            RestartLockTimer();
+            if (!locked) nextMedia = nextFavoriteCheck = 0;
+            Render(false);
+        }
+
+        private float LockAnimationProgress(long elapsed)
+        {
+            return lockAnimating ? Math.Min(1f, (elapsed - lockAnimationStartedAt) / (float)LockAnimationMilliseconds) : 1f;
+        }
+
+        private float LockOpenness(float progress)
+        {
+            float end = locked ? 0 : 1;
+            float eased = progress * progress * (3 - 2 * progress);
+            return lockAnimationFrom + (end - lockAnimationFrom) * eased;
+        }
+
+        private float HoverAmount(long elapsed)
+        {
+            float end = coverHovered ? 1 : 0;
+            float remaining = Math.Max(0, 1 - (elapsed - hoverStartedAt) / (float)HoverAnimationMilliseconds);
+            return end + (hoverFrom - end) * remaining * remaining;
+        }
+
+        private void SetCoverHover(bool value)
+        {
+            if (coverHovered == value) return;
+            long elapsed = frameClock.ElapsedMilliseconds;
+            hoverFrom = HoverAmount(elapsed);
+            hoverStartedAt = elapsed;
+            coverHovered = value;
+            animationTimer.Start();
+        }
+
+        private void OpenFromCover()
+        {
+            coverOpenedAt = frameClock.ElapsedMilliseconds;
+            popupLift = Math.Min(cardBounds.Height - GetLayout().CompactHeight, AvailableLift());
+            SetLocked(false, true);
+        }
+
+        private int AvailableLift()
+        {
+            return Math.Max(0, cardBounds.Top - Screen.FromPoint(cardBounds.Location).WorkingArea.Top);
+        }
+
+        private void EndDrag()
+        {
+            dragging = false;
+            coverPressed = closePressed = false;
+            pressedTransport = animatedTransport = DesktopMediaCommand.None;
+            seekPreviewUntil = 0;
+            CancelSeek();
+            if (Capture) Capture = false;
+            if (resizeTimer.Enabled)
+            {
+                resizeTimer.Stop();
+                Render(false);
+            }
+            if (!positionDirty) return;
+            positionDirty = false;
+            if (taskbarPopup) return;
+            Settings.DesktopCardPositioned = true;
+            Settings.DesktopCardX = cardBounds.X;
+            Settings.DesktopCardY = cardBounds.Y;
+            Settings.DesktopCardWidth = cardBounds.Width;
+            Settings.DesktopCardHeight = cardBounds.Height;
+            controller.Store.Save(Settings);
+        }
+
+        private static Rectangle FitToScreen(Rectangle bounds)
+        {
+            var work = Screen.FromRectangle(bounds).WorkingArea;
+            int width = Math.Min(work.Width, bounds.Width), height = Math.Min(work.Height, bounds.Height);
+            return new Rectangle(Math.Max(work.Left, Math.Min(bounds.Left, work.Right - width)),
+                Math.Max(work.Top, Math.Min(bounds.Top, work.Bottom - height)), width, height);
+        }
+
+        private static Rectangle ResizeFromCorner(Rectangle original, Rectangle work, Point delta, Corner corner)
+        {
+            bool left = corner == Corner.TopLeft || corner == Corner.BottomLeft;
+            bool top = corner == Corner.TopLeft || corner == Corner.TopRight;
+            int maxWidth = Math.Min(1600, left ? original.Right - work.Left : work.Right - original.Left);
+            int maxHeight = Math.Min(640, top ? original.Bottom - work.Top : work.Bottom - original.Top);
+            int width = Math.Min(maxWidth, Math.Max(AppSettings.DesktopLyricMinimumWidth, original.Width + (left ? -delta.X : delta.X)));
+            int height = Math.Min(maxHeight, Math.Max(AppSettings.DesktopLyricMinimumHeight, original.Height + (top ? -delta.Y : delta.Y)));
+            return new Rectangle(left ? original.Right - width : original.Left, top ? original.Bottom - height : original.Top, width, height);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (locked || lockAnimating)
+            {
+                if (locked && !lockAnimating && controller.ShowPlayerTrack && coverHit.Contains(e.Location))
+                {
+                    coverPressed = true;
+                    Capture = true;
+                    Render(false);
+                }
+                return;
+            }
+            var layout = GetLayout();
+            if (taskbarPopup && layout.Close.Contains(e.Location))
+            {
+                closePressed = true;
+                Capture = true;
+                Render(true);
+                return;
+            }
+            dragCorner = taskbarPopup ? Corner.None : layout.CornerAt(e.Location);
+            if (dragCorner == Corner.None && layout.Cover.Contains(e.Location)) return;
+            if (dragCorner == Corner.None && layout.IsPlaybackArea(e.Location))
+            {
+                idleClock.Restart();
+                var track = controller.Snapshot;
+                if (layout.ProgressHit.Contains(e.Location) && controller.ShowPlayerTrack && track.PlaybackKey == trackKey && track.HasTimeline &&
+                    track.DurationSeconds > 0 && CanUse(DesktopMediaCommand.Seek))
+                {
+                    seeking = true;
+                    seekingTrack = trackKey;
+                    seekFraction = FractionAt(layout.Progress, e.X);
+                    Capture = true;
+                    Render(false);
+                    return;
+                }
+                pressedTransport = TransportAt(layout, e.Location);
+                if (pressedTransport != DesktopMediaCommand.None)
+                {
+                    animatedTransport = pressedTransport;
+                    Capture = true;
+                    Render(false);
+                }
+                return;
+            }
+            if (taskbarPopup) return;
+            dragOrigin = PointToScreen(e.Location);
+            dragBounds = new Rectangle(Location, cardBounds.Size);
+            dragWorkArea = Screen.FromRectangle(dragBounds).WorkingArea;
+            dragging = true;
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (cardBounds.IsEmpty) return;
+            if (seeking)
+            {
+                idleClock.Restart();
+                seekFraction = FractionAt(GetLayout().Progress, e.X);
+                return;
+            }
+            if (!dragging)
+            {
+                var layout = GetLayout();
+                bool adjustable = !locked && !lockAnimating;
+                bool overCover = coverHit.Contains(e.Location);
+                SetCloseHover(adjustable && taskbarPopup && layout.Close.Contains(e.Location));
+                SetCoverHover(locked && !lockAnimating && overCover);
+                Corner corner = adjustable && !taskbarPopup ? layout.CornerAt(e.Location) : Corner.None;
+                if (corner == Corner.TopLeft || corner == Corner.BottomRight) Cursor = Cursors.SizeNWSE;
+                else if (corner == Corner.TopRight || corner == Corner.BottomLeft) Cursor = Cursors.SizeNESW;
+                else Cursor = closeHovered || (overCover && !taskbarPopup) || (adjustable &&
+                    (CanUse(TransportAt(layout, e.Location)) || CanUse(DesktopMediaCommand.Seek) &&
+                    controller.ShowPlayerTrack && controller.Snapshot.HasTimeline && layout.ProgressHit.Contains(e.Location))) ? Cursors.Hand : Cursors.Default;
+                return;
+            }
+            var pointer = PointToScreen(e.Location);
+            var delta = new Point(pointer.X - dragOrigin.X, pointer.Y - dragOrigin.Y);
+            var next = dragBounds;
+            if (dragCorner == Corner.None)
+            {
+                next.Offset(delta);
+                if (!dragWorkArea.Contains(next))
+                {
+                    next = FitToScreen(next);
+                    dragWorkArea = Screen.FromRectangle(next).WorkingArea;
+                }
+            }
+            else next = ResizeFromCorner(dragBounds, dragWorkArea, delta, dragCorner);
+            if (next == (popupLift == 0 ? cardBounds : dragBounds)) return;
+            popupLift = 0;
+            cardBounds = next;
+            positionDirty = true;
+            idleClock.Restart();
+            if (dragCorner == Corner.None) Location = next.Location;
+            else if (!resizeTimer.Enabled) resizeTimer.Start();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            SetCoverHover(false);
+            SetCloseHover(false);
+        }
+
+        private void SetCloseHover(bool value)
+        {
+            if (closeHovered == value) return;
+            closeHovered = value;
+            Render(true);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (closePressed && !Capture)
+            {
+                closePressed = false;
+                Render(true);
+            }
+            if (coverPressed && !Capture)
+            {
+                coverPressed = false;
+                Render(false);
+            }
+            if (dragging && !Capture) EndDrag();
+            if (seeking && !Capture) CancelSeek();
+            if (pressedTransport != DesktopMediaCommand.None && !Capture) ReleaseTransport();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (closePressed)
+            {
+                closePressed = false;
+                Capture = false;
+                if (GetLayout().Close.Contains(e.Location)) SetLocked(true, false);
+                else Render(true);
+            }
+            else if (coverPressed)
+            {
+                coverPressed = false;
+                if (locked && !lockAnimating && controller.ShowPlayerTrack && coverHit.Contains(e.Location))
+                    OpenFromCover();
+                else
+                {
+                    Capture = false;
+                    Render(false);
+                }
+            }
+            else if (seeking)
+            {
+                string key = seekingTrack;
+                double fraction = FractionAt(GetLayout().Progress, e.X);
+                CancelSeek();
+                if (controller.ShowPlayerTrack && key == controller.Snapshot.PlaybackKey && CanUse(DesktopMediaCommand.Seek))
+                {
+                    seekFraction = fraction;
+                    seekPreviewUntil = frameClock.ElapsedMilliseconds + 1600;
+                    SendPlayback(DesktopMediaCommand.Seek, fraction);
+                }
+                Render(false);
+            }
+            else if (dragging) EndDrag();
+            else if (pressedTransport != DesktopMediaCommand.None)
+            {
+                var command = pressedTransport;
+                ReleaseTransport();
+                if (!locked && TransportAt(GetLayout(), e.Location) == command) SendPlayback(command, 0);
+            }
+        }
+
+        private void CancelSeek()
+        {
+            if (!seeking) return;
+            seeking = false;
+            if (Capture) Capture = false;
+        }
+
+        private static double FractionAt(Rectangle lane, int x) { return Math.Max(0, Math.Min(1, (x - lane.Left) / (double)lane.Width)); }
+        private bool CanUse(DesktopMediaCommand command)
+        {
+            return !sending && (command == DesktopMediaCommand.Favorite
+                ? favoriteState != DesktopFavoriteState.Unavailable && controller.ShowPlayerTrack
+                : (commands & command) != 0);
+        }
+
+        private DesktopMediaCommand TransportAt(CardLayout layout, Point point)
+        {
+            if (layout.Favorite.Contains(point)) return DesktopMediaCommand.Favorite;
+            if (layout.Previous.Contains(point)) return DesktopMediaCommand.Previous;
+            if (layout.Play.Contains(point)) return controller.Snapshot.IsPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play;
+            return layout.Next.Contains(point) ? DesktopMediaCommand.Next : DesktopMediaCommand.None;
+        }
+
+        private void ReleaseTransport()
+        {
+            pressedTransport = DesktopMediaCommand.None;
+            transportReleasedAt = frameClock.ElapsedMilliseconds;
+            nextFrame = 0;
+            if (Capture) Capture = false;
+        }
+
+        private float TransportMotion(long elapsed)
+        {
+            if (pressedTransport != DesktopMediaCommand.None) return 1;
+            if (animatedTransport == DesktopMediaCommand.None) return 0;
+            float amount = Math.Max(0, 1 - (elapsed - transportReleasedAt) / (float)TransportReleaseMilliseconds);
+            return amount * amount;
+        }
+
+        private async void SendPlayback(DesktopMediaCommand command, double fraction)
+        {
+            var track = controller.Snapshot;
+            if (!track.HasTrack || track.PlaybackKey != trackKey || !CanUse(command)) return;
+            sending = true;
+            try
+            {
+                if (command == DesktopMediaCommand.Favorite)
+                {
+                    int revision = visibilityRevision;
+                    bool favorite = favoriteState != DesktopFavoriteState.Favorited;
+                    if (track.Player == MusicPlayer.QQMusic && !favorite)
+                    {
+                        var choice = MessageBox.Show(this, "要从 QQ 音乐的「喜欢」移除《" + track.Title + "》吗？",
+                            "取消喜欢", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                        if (choice != DialogResult.OK || IsDisposed || track.PlaybackKey != controller.Snapshot.PlaybackKey) return;
+                    }
+                    var state = await controller.Reader.ToggleDesktopFavoriteAsync(track, favorite);
+                    if (revision == visibilityRevision && trackKey == track.PlaybackKey && trackKey == controller.Snapshot.PlaybackKey)
+                        favoriteState = state;
+                    nextFavoriteCheck = 0;
+                }
+                else
+                {
+                    bool accepted = await controller.Reader.SendDesktopCommandAsync(track, command, fraction);
+                    if (!accepted && command == DesktopMediaCommand.Seek && trackKey == track.PlaybackKey) seekPreviewUntil = 0;
+                }
+            }
+            finally
+            {
+                sending = false;
+                nextMedia = 0;
+                if (!IsDisposed && Visible && !resizeTimer.Enabled) Render(command == DesktopMediaCommand.Favorite);
+            }
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            const int mouseActivate = 0x0021, nonClientHitTest = 0x0084, displayChange = 0x007e, leftDoubleClick = 0x0203;
+            if (message.Msg == mouseActivate) { message.Result = new IntPtr(3); return; }
+            if (!cardBounds.IsEmpty && (message.Msg == leftDoubleClick ||
+                message.Msg == nonClientHitTest && (locked || lockAnimating)))
+            {
+                long packed = message.LParam.ToInt64();
+                var point = new Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
+                if (message.Msg == leftDoubleClick && !taskbarPopup && coverHit.Contains(point))
+                {
+                    // The double-click message can follow a click that already opened the card.
+                    if (locked && !lockAnimating)
+                    {
+                        if (controller.ShowPlayerTrack) OpenFromCover();
+                    }
+                    else if (locked || frameClock.ElapsedMilliseconds - coverOpenedAt >= SystemInformation.DoubleClickTime)
+                        SetLocked(!locked, true);
+                    return;
+                }
+                if (message.Msg == nonClientHitTest && !coverHit.Contains(PointToClient(point)))
+                { message.Result = new IntPtr(-1); return; }
+            }
+            base.WndProc(ref message);
+            if (message.Msg == displayChange && Visible && !cardBounds.IsEmpty)
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (!Visible) return;
+                    EndDrag();
+                    if (taskbarPopup) cardBounds.Offset(0, -popupLift);
+                    cardBounds = FitToScreen(cardBounds);
+                    if (taskbarPopup) cardBounds.Offset(0, popupLift);
+                    popupLift = Math.Min(popupLift, AvailableLift());
+                    Render(true);
+                });
+        }
+
+        private void Render(bool force)
+        {
+            if (cardBounds.IsEmpty || IsDisposed) return;
+            var layout = GetLayout();
+            var track = controller.Snapshot;
+            bool light = Settings.UseDaylightAt(DateTime.Now);
+            bool showSong = controller.ShowPlayerTrack;
+            string original = !taskbarPopup && controller.ShowPlaybackContent && (!controller.IsSongInfo || locked) ? controller.Current ?? "" : "";
+            if (!taskbarPopup && string.IsNullOrWhiteSpace(original) && !locked && !track.HasTrack && !controller.ManualMode) original = "等待播放";
+            string translation = Settings.DesktopCardTranslation && original.Length > 0 ? controller.CurrentTranslation : "";
+            double scroll = !taskbarPopup && Settings.LongLineScroll ? Math.Max(0, Math.Min(1, (controller.OriginalLineProgress - .10) / .82)) : 0;
+            bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
+            long elapsed = frameClock.ElapsedMilliseconds;
+            double position = hasTimeline ? track.CurrentPosition : 0;
+            double requestedPosition = seekFraction * track.DurationSeconds;
+            if (seekPreviewUntil > 0 && (elapsed >= seekPreviewUntil || Math.Abs(position - requestedPosition) < .8))
+                seekPreviewUntil = 0;
+            bool previewSeek = hasTimeline && seekingTrack == track.PlaybackKey && (seeking || seekPreviewUntil > 0);
+            if (previewSeek) position = requestedPosition;
+            float motion = TransportMotion(elapsed);
+            double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / track.DurationSeconds)) : 0;
+            int progress = (int)(fraction * layout.Progress.Width);
+            int seconds = (int)position, duration = (int)track.DurationSeconds;
+            float lockProgress = LockAnimationProgress(elapsed);
+            float openness = LockOpenness(lockProgress);
+            float coverPulse = animateCoverClick ? (1 - lockProgress) * (1 - lockProgress) : 0;
+            bool compact = locked && !lockAnimating;
+            var cover = showSong || openness > 0 ? layout.CoverAt(openness) : Rectangle.Empty;
+            var originalBounds = layout.LyricsAt(layout.Original, openness);
+            var translationBounds = layout.LyricsAt(layout.Translation, openness);
+            int compactHeight = layout.CompactHeight;
+            int panelHeight = compactHeight + (int)Math.Round((cardBounds.Height - compactHeight) * openness);
+            // Keep the same back buffers until the animation ends.
+            int height = compact ? compactHeight : cardBounds.Height;
+            int top = cardBounds.Y - (int)Math.Round(popupLift * openness);
+            var bounds = new Rectangle(cardBounds.X, top, cardBounds.Width, height);
+            if (!compact || cover.IsEmpty || taskbarPopup || TopMost || !Visible)
+            {
+                compactCoverObscured = false;
+                nextCoverCheck = 0;
+            }
+            else if (force || elapsed >= nextCoverCheck || bounds != Bounds)
+            {
+                var screenCover = cover;
+                screenCover.Offset(bounds.Location);
+                compactCoverObscured = OverlayNative.IsCoveredByWindow(Handle, screenCover);
+                nextCoverCheck = elapsed + 160;
+            }
+            if (compactCoverObscured)
+            {
+                cover = Rectangle.Empty;
+                original = translation = "";
+                coverHovered = false;
+                hoverFrom = 0;
+                Cursor = Cursors.Default;
+            }
+            float hover = compact && !cover.IsEmpty ? HoverAmount(elapsed) : 0;
+            coverPulse = Math.Max(coverPulse, hover);
+            coverHit = compact && !cover.IsEmpty ? Rectangle.Inflate(cover, layout.Unit(4), layout.Unit(4)) : cover;
+            int coverGrowth = (int)Math.Round(layout.Unit(3) * hover) - (coverPressed ? layout.Unit(2) : 0);
+            if (!cover.IsEmpty) cover.Inflate(coverGrowth, coverGrowth);
+            if (surface == null || surface.Size != bounds.Size)
+            {
+                ReleaseSurfaces();
+                surface = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
+                backdrop = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
+                needsPresent = true;
+            }
+            Color text = light ? Color.FromArgb(21, 29, 42) : Color.FromArgb(248, 250, 255);
+            Color secondary = light ? Color.FromArgb(50, 59, 76) : Color.FromArgb(213, 223, 239);
+            if (needsPresent || backdropLight != light || backdropOpenness != openness || backdropCoverPulse != coverPulse ||
+                backdropCover != cover || backdropShowsSong != showSong ||
+                backdropArtwork != artwork || backdropOpacity != Settings.DesktopCardCoverOpacity)
+            {
+                PaintBackdrop(layout, light, panelHeight, openness, cover, coverPulse, showSong);
+                needsPresent = true;
+            }
+            Color originalInk = Settings.DesktopCardInk(false, light);
+            Color translationInk = Settings.DesktopCardInk(true, light);
+            string family = Settings.DesktopCardFont;
+            string translationFamily = Settings.DesktopCardTranslationFont.Length > 0 ? Settings.DesktopCardTranslationFont : family;
+            if (!taskbarPopup)
+            {
+                needsPresent |= originalRow.Update(original, originalBounds.Size, layout.OriginalFontSize, family, originalInk,
+                    LyricHalo(originalInk, light, AppSettings.ValidColor(Settings.DesktopCardLyricColor)), Settings.DesktopCardLyricOpacity, Settings.LongLineScroll);
+                needsPresent |= translationRow.Update(translation, translationBounds.Size, layout.TranslationFontSize, translationFamily, translationInk,
+                    LyricHalo(translationInk, light, AppSettings.ValidColor(Settings.DesktopCardTranslationColor)), Settings.DesktopCardLyricOpacity, Settings.LongLineScroll);
+            }
+            int originalX = originalRow.ScrollOffset(scroll), translationX = translationRow.ScrollOffset(scroll);
+            bool playbackChanged = !locked && (progress != previousProgress || seconds != previousSeconds ||
+                duration != previousDuration || hasTimeline != previousTimeline || track.IsPlaying != previousPlaying ||
+                commands != previousCommands || showSong != previousShowSong || track.Title != previousTitle || track.Artist != previousArtist ||
+                track.Player != previousPlayer || motion != previousTransportMotion || previewSeek != previousSeeking);
+            if (!force && !needsPresent && !playbackChanged && originalX == previousOriginalX && translationX == previousTranslationX && bounds == Bounds) return;
+
+            using (var graphics = Graphics.FromImage(surface))
+            {
+                graphics.CompositingMode = CompositingMode.SourceCopy;
+                graphics.DrawImageUnscaled(backdrop, 0, 0);
+                graphics.CompositingMode = CompositingMode.SourceOver;
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                originalRow.Draw(graphics, originalBounds, originalX);
+                translationRow.Draw(graphics, translationBounds, translationX);
+                if (openness > 0)
+                {
+                    graphics.SetClip(new Rectangle(0, 0, bounds.Width, panelHeight));
+                    PaintPlayback(graphics, layout, track, text, secondary, position, light, motion, previewSeek, openness, showSong);
+                }
+            }
+            if (Bounds != bounds) Bounds = bounds;
+            needsPresent = !OverlayNative.PresentLayeredWindow(Handle, surface, bounds.Location);
+            previousOriginalX = originalX;
+            previousTranslationX = translationX;
+            previousProgress = progress;
+            previousSeconds = seconds;
+            previousDuration = duration;
+            previousPlaying = track.IsPlaying;
+            previousTimeline = hasTimeline;
+            previousShowSong = showSong;
+            previousCommands = commands;
+            previousTransportMotion = motion;
+            previousSeeking = previewSeek;
+            previousTitle = track.Title;
+            previousArtist = track.Artist;
+            previousPlayer = track.Player;
+        }
+
+        private Color LyricHalo(Color ink, bool light, bool custom)
+        {
+            bool darkInk = custom ? ink.R * 299 + ink.G * 587 + ink.B * 114 < 135000 : light;
+            return darkInk ? Color.FromArgb(locked ? 165 : custom ? 101 : 48, Color.White)
+                : Color.FromArgb(locked ? 184 : custom ? 129 : 80, 9, 15, 26);
+        }
+
+        private void ReleaseSurfaces()
+        {
+            if (surface != null) { surface.Dispose(); surface = null; }
+            if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
+            backdropArtwork = null;
+        }
+
+        private void PaintBackdrop(CardLayout layout, bool light, int panelHeight, float openness, Rectangle cover, float coverPulse, bool showSong)
+        {
+            using (var graphics = Graphics.FromImage(backdrop))
+            {
+                graphics.Clear(Color.Transparent);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                if (openness > 0) PaintGlass(graphics, layout, light, panelHeight, openness, showSong ? artworkTint : Color.Empty);
+                if (!cover.IsEmpty)
+                {
+                    if (openness == 0)
+                    {
+                        using (var hit = new SolidBrush(Color.FromArgb(1, Color.Black)))
+                            graphics.FillRectangle(hit, coverHit);
+                    }
+                    int opacity = showSong ? Settings.DesktopCardCoverOpacity : 0;
+                    if (opacity == 100) PaintCover(graphics, layout, light, cover, false);
+                    else if (opacity == 0) PaintCover(graphics, layout, light, cover, true);
+                    else
+                    {
+                        using (var image = new Bitmap(cover.Width, cover.Height, PixelFormat.Format32bppPArgb))
+                        {
+                            using (var coverGraphics = Graphics.FromImage(image))
+                            {
+                                coverGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+                                PaintCover(coverGraphics, layout, light, new Rectangle(Point.Empty, cover.Size), false);
+                            }
+                            using (var alpha = OpacityAttributes(opacity))
+                                graphics.DrawImage(image, cover, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, alpha);
+                        }
+                    }
+                    if (coverPulse > 0)
+                    {
+                        var highlight = Rectangle.Inflate(cover, layout.Unit(2), layout.Unit(2));
+                        using (var outline = Theme.RoundPath(highlight, Math.Min(layout.Unit(18), highlight.Width / 3)))
+                        using (var pen = new Pen(Fade(light ? Color.SteelBlue : Color.White, coverPulse * .8f), layout.Unit(2)))
+                            graphics.DrawPath(pen, outline);
+                    }
+                }
+            }
+            backdropLight = light;
+            backdropOpenness = openness;
+            backdropCoverPulse = coverPulse;
+            backdropCover = cover;
+            backdropShowsSong = showSong;
+            backdropArtwork = artwork;
+            backdropOpacity = Settings.DesktopCardCoverOpacity;
+        }
+
+        private static ImageAttributes OpacityAttributes(int opacity)
+        {
+            var attributes = new ImageAttributes();
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity / 100f });
+            return attributes;
+        }
+
+        private static Color Fade(Color color, float opacity)
+        {
+            return Color.FromArgb((int)Math.Round(color.A * opacity), color);
+        }
+
+        private static string Clock(double seconds)
+        {
+            int whole = (int)Math.Max(0, seconds);
+            return (whole / 60).ToString() + ":" + (whole % 60).ToString("00");
+        }
+
+        private static Color Blend(Color neutral, Color tint, float amount, int alpha)
+        {
+            return Color.FromArgb(alpha, (int)Math.Round(neutral.R + (tint.R - neutral.R) * amount),
+                (int)Math.Round(neutral.G + (tint.G - neutral.G) * amount), (int)Math.Round(neutral.B + (tint.B - neutral.B) * amount));
+        }
+
+        private static void PaintGlass(Graphics graphics, CardLayout layout, bool light, int height, float opacity, Color tint)
+        {
+            if (layout.Size.Width < 4 || height < 4) return;
+            if (tint.IsEmpty) tint = light ? Color.FromArgb(186, 201, 225) : Color.FromArgb(62, 76, 105);
+            var area = new RectangleF(1.5f, 1.5f, layout.Size.Width - 3, height - 3);
+            Color top = Blend(light ? Color.FromArgb(252, 252, 255) : Color.FromArgb(31, 34, 47), tint, light ? .30f : .28f, light ? 216 : 222);
+            Color bottom = Blend(light ? Color.FromArgb(244, 246, 251) : Color.FromArgb(13, 19, 31), tint, light ? .12f : .11f, light ? 181 : 198);
+            var reflection = new RectangleF(area.X, area.Y, area.Width, Math.Max(1, area.Height * .55f));
+            using (var outline = Theme.RoundPath(area, layout.Unit(layout.IsPopup ? 21 : 26)))
+            using (var glass = new LinearGradientBrush(area, Fade(top, opacity), Fade(bottom, opacity), 34f))
+            using (var shine = new LinearGradientBrush(reflection, Fade(Color.FromArgb(light ? 76 : 42, Color.White), opacity),
+                Color.FromArgb(0, Color.White), LinearGradientMode.Vertical))
+            using (var edge = new LinearGradientBrush(area, Fade(Color.FromArgb(light ? 222 : 132, Color.White), opacity),
+                Fade(Color.FromArgb(light ? 77 : 34, Color.White), opacity), LinearGradientMode.Vertical))
+            using (var border = new Pen(edge))
+            {
+                graphics.FillPath(glass, outline);
+                var state = graphics.Save();
+                graphics.SetClip(outline);
+                graphics.FillRectangle(shine, reflection);
+                if (!layout.PlaybackPanel.IsEmpty)
+                {
+                    using (var panel = Theme.RoundPath(layout.PlaybackPanel, layout.Unit(16)))
+                    using (var fill = new SolidBrush(Fade(light ? Color.FromArgb(115, Color.White) : Color.FromArgb(98, 10, 16, 28), opacity)))
+                    using (var rim = new Pen(Fade(Color.FromArgb(light ? 100 : 32, Color.White), opacity)))
+                    {
+                        graphics.FillPath(fill, panel);
+                        graphics.DrawPath(rim, panel);
+                    }
+                }
+                graphics.Restore(state);
+                graphics.DrawPath(border, outline);
+            }
+        }
+
+        private void PaintCover(Graphics graphics, CardLayout layout, bool light, Rectangle rect, bool hidden)
+        {
+            if (hidden)
+            {
+                // Zero-alpha pixels pass mouse input through a layered window.
+                // Keep the unlock target available when the artwork is hidden.
+                using (var hit = new SolidBrush(Color.FromArgb(1, Color.Black))) graphics.FillRectangle(hit, rect);
+                int side = layout.Unit(28);
+                var badge = new Rectangle(rect.X + (rect.Width - side) / 2, rect.Y + (rect.Height - side) / 2, side, side);
+                using (var fill = new SolidBrush(Color.FromArgb(140, light ? Color.White : Color.Black)))
+                    graphics.FillEllipse(fill, badge);
+                PaintCoverNote(graphics, badge, layout.Unit(16), light ? Color.FromArgb(19, 36, 58) : Color.White);
+                return;
+            }
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            using (var outline = Theme.RoundPath(rect, Math.Min(layout.Unit(17), rect.Width / 3)))
+            using (var gradient = new LinearGradientBrush(rect, Color.FromArgb(91, 174, 236), Color.FromArgb(73, 75, 147), 55f))
+            using (var edge = new Pen(Color.FromArgb(light ? 159 : 97, Color.White)))
+            {
+                graphics.FillPath(gradient, outline);
+                if (artwork == null) PaintCoverNote(graphics, rect, layout.Unit(37), Color.White);
+                else
+                {
+                    var state = graphics.Save();
+                    graphics.SetClip(outline);
+                    int side = Math.Min(artwork.Width, artwork.Height);
+                    graphics.DrawImage(artwork, rect, (artwork.Width - side) / 2, (artwork.Height - side) / 2, side, side, GraphicsUnit.Pixel);
+                    graphics.Restore(state);
+                }
+                graphics.DrawPath(edge, outline);
+            }
+        }
+
+        private static void PaintCoverNote(Graphics graphics, Rectangle bounds, int size, Color color)
+        {
+            using (var font = new Font("Segoe UI Symbol", size, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var ink = new SolidBrush(color))
+            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                graphics.DrawString("♫", font, ink, bounds, format);
+        }
+
+        private static StringFormat RowFormat(bool scroll)
+        {
+            return new StringFormat(StringFormat.GenericTypographic)
+            {
+                LineAlignment = StringAlignment.Center,
+                FormatFlags = StringFormatFlags.NoWrap | (scroll ? StringFormatFlags.NoClip : 0),
+                Trimming = scroll ? StringTrimming.None : StringTrimming.EllipsisCharacter
+            };
+        }
+
+        private static void PaintMetadata(Graphics graphics, string text, Rectangle box, float size, FontStyle style, Color ink)
+        {
+            if (string.IsNullOrWhiteSpace(text) || box.Width <= 0) return;
+            using (var font = new Font(AppSettings.DefaultDesktopCardFont, size, style, GraphicsUnit.Pixel))
+            using (var format = RowFormat(false))
+            using (var foreground = new SolidBrush(ink))
+                graphics.DrawString(text, font, foreground, box, format);
+        }
+
+        private void PaintPlayback(Graphics graphics, CardLayout layout, MusicSnapshot track, Color text, Color secondary,
+            double position, bool light, float motion, bool previewSeek, float opacity, bool showSong)
+        {
+            bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
+            double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / track.DurationSeconds)) : 0;
+            string elapsed = hasTimeline ? Clock(position) : "–:––", total = hasTimeline ? Clock(track.DurationSeconds) : "–:––";
+            if (showSong)
+            {
+                PaintMetadata(graphics, track.Title, layout.Title, layout.Unit(layout.IsPopup ? 18 : 15), FontStyle.Bold, Fade(text, opacity));
+                PaintMetadata(graphics, track.Artist, layout.Artist, layout.Unit(12), FontStyle.Regular, Fade(secondary, opacity));
+                if (layout.IsPopup)
+                {
+                    var platform = layout.Platform;
+                    using (var outline = Theme.RoundPath(platform, platform.Height / 2f))
+                    using (var ink = new SolidBrush(Fade(Color.FromArgb(light ? 94 : 41, Color.White), opacity)))
+                        graphics.FillPath(ink, outline);
+                    platform.Inflate(-layout.Unit(8), 0);
+                    PaintMetadata(graphics, MusicSnapshot.PlayerName(track.Player), platform, layout.Unit(11), FontStyle.Regular, Fade(secondary, opacity));
+                }
+                PaintFavorite(graphics, layout.Favorite, text, motion, opacity);
+            }
+            if (layout.IsPopup) PaintClose(graphics, layout.Close, text, opacity);
+            PaintTransport(graphics, layout.Previous, DesktopMediaCommand.Previous, text, secondary, motion, opacity);
+            PaintTransport(graphics, layout.Play, track.IsPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play, text, secondary, motion, opacity);
+            PaintTransport(graphics, layout.Next, DesktopMediaCommand.Next, text, secondary, motion, opacity);
+            var progress = layout.Progress;
+            float center = progress.Top + progress.Height / 2f;
+            float marker = progress.Left + (float)(progress.Width * fraction);
+            bool canSeek = hasTimeline && (commands & DesktopMediaCommand.Seek) != 0;
+            Color accent = light ? Color.FromArgb(33, 75, 117) : Color.FromArgb(196, 224, 254);
+            if (!artworkTint.IsEmpty) accent = Blend(accent, artworkTint, .20f, 255);
+            using (var rail = new Pen(Fade(Color.FromArgb(62, secondary), opacity), progress.Height))
+            using (var fill = new Pen(Fade(canSeek ? accent : secondary, opacity), progress.Height))
+            using (var dot = new SolidBrush(Fade(accent, opacity)))
+            {
+                rail.StartCap = rail.EndCap = fill.StartCap = fill.EndCap = LineCap.Round;
+                graphics.DrawLine(rail, progress.Left, center, progress.Right, center);
+                if (hasTimeline && fraction > 0) graphics.DrawLine(fill, progress.Left, center, marker, center);
+                if (hasTimeline && canSeek)
+                {
+                    int size = layout.Unit(previewSeek ? 13 : 9);
+                    graphics.FillEllipse(dot, marker - size / 2f, center - size / 2f, size, size);
+                }
+            }
+            if (layout.IsPopup) return;
+            using (var font = new Font("Segoe UI", layout.Unit(11), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var ink = new SolidBrush(Fade(secondary, opacity)))
+            using (var right = new StringFormat { Alignment = StringAlignment.Far })
+            {
+                graphics.DrawString(elapsed, font, ink, layout.Times.Location);
+                graphics.DrawString(total, font, ink, layout.Times, right);
+            }
+        }
+
+        private void PaintClose(Graphics graphics, Rectangle button, Color ink, float opacity)
+        {
+            float x = button.Left + button.Width / 2f, y = button.Top + button.Height / 2f;
+            float diagonals = button.Height * (closePressed ? .12f : .15f), diameter = button.Height * .8f;
+            using (var disk = new SolidBrush(Fade(Color.FromArgb(closePressed ? 70 : closeHovered ? 49 : 23, ink), opacity)))
+            using (var pen = new Pen(Fade(ink, opacity), Math.Max(1, button.Height / 16f)))
+            {
+                graphics.FillEllipse(disk, x - diameter / 2, y - diameter / 2, diameter, diameter);
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                graphics.DrawLine(pen, x - diagonals, y - diagonals, x + diagonals, y + diagonals);
+                graphics.DrawLine(pen, x - diagonals, y + diagonals, x + diagonals, y - diagonals);
+            }
+        }
+
+        private void PaintFavorite(Graphics graphics, Rectangle bounds, Color ink, float motion, float opacity)
+        {
+            if (animatedTransport != DesktopMediaCommand.Favorite) motion = 0;
+            float x = bounds.Left + bounds.Width / 2f, y = bounds.Top + bounds.Height / 2f;
+            float u = bounds.Height / 34f * (1 - .15f * motion);
+            if (favoriteState == DesktopFavoriteState.Unavailable) ink = Color.FromArgb(85, ink);
+            using (var heart = new GraphicsPath())
+            using (var pen = new Pen(Fade(ink, opacity), Math.Max(1, u * 1.6f)))
+            using (var selected = new SolidBrush(Fade(Color.FromArgb(239, 70, 119), opacity)))
+            using (var pressed = new SolidBrush(Fade(Color.FromArgb(50, ink), opacity * motion)))
+            {
+                if (motion > 0) graphics.FillEllipse(pressed, x - 13 * u, y - 13 * u, 26 * u, 26 * u);
+                heart.AddBezier(x, y - 3 * u, x - 5 * u, y - 10 * u, x - 14 * u, y - 1 * u, x, y + 7 * u);
+                heart.AddBezier(x, y + 7 * u, x + 14 * u, y - 1 * u, x + 5 * u, y - 10 * u, x, y - 3 * u);
+                heart.CloseFigure();
+                if (favoriteState == DesktopFavoriteState.Favorited) graphics.FillPath(selected, heart);
+                else graphics.DrawPath(pen, heart);
+            }
+        }
+
+        private void PaintTransport(Graphics graphics, Rectangle bounds, DesktopMediaCommand command, Color normal, Color secondary, float motion, float opacity)
+        {
+            bool active = (commands & command) != 0;
+            bool middle = command == DesktopMediaCommand.Play || command == DesktopMediaCommand.Pause;
+            if (animatedTransport != command && !(middle && (animatedTransport & (DesktopMediaCommand.Play | DesktopMediaCommand.Pause)) != 0)) motion = 0;
+            float x = bounds.Left + bounds.Width / 2f, y = bounds.Top + bounds.Height / 2f;
+            float unit = bounds.Height / 36f * (1 - .15f * motion);
+            using (var ink = new SolidBrush(Fade(active ? normal : Color.FromArgb(84, secondary), opacity)))
+            using (var disk = new SolidBrush(Fade(Color.FromArgb((active ? 48 : 22) + (int)(68 * motion), normal), opacity)))
+            {
+                if (middle || motion > 0) graphics.FillEllipse(disk, x - 16 * unit, y - 16 * unit, 32 * unit, 32 * unit);
+                if (command == DesktopMediaCommand.Pause)
+                {
+                    graphics.FillRectangle(ink, x - 5 * unit, y - 6 * unit, 3 * unit, 12 * unit);
+                    graphics.FillRectangle(ink, x + 2 * unit, y - 6 * unit, 3 * unit, 12 * unit);
+                    return;
+                }
+                int direction = command == DesktopMediaCommand.Previous ? -1 : 1;
+                graphics.FillPolygon(ink, new[] { new PointF(x - direction * 4 * unit, y - 6 * unit),
+                    new PointF(x + direction * 6 * unit, y), new PointF(x - direction * 4 * unit, y + 6 * unit) });
+                if (!middle) graphics.FillRectangle(ink, x + (direction < 0 ? -8 : 7) * unit, y - 6 * unit, 2 * unit, 12 * unit);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !IsDisposed)
+            {
+                ++visibilityRevision;
+                EndDrag();
+                controller.PlaybackFrame -= OnPlaybackFrame;
+                lockTimer.Dispose();
+                animationTimer.Dispose();
+                resizeTimer.Dispose();
+                ReleaseSurfaces();
+                originalRow.Dispose();
+                translationRow.Dispose();
+                if (artwork != null) artwork.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private sealed class LyricRow : IDisposable
+        {
+            private const int MaximumCachedWidth = 8192;
+            private string value, family, text;
+            private Size viewport;
+            private int fontSize, opacity, width, overflow, paintedOffset = -1;
+            private Color ink, halo;
+            private bool scroll;
+            private Bitmap strip;
+            private Font font;
+            private ImageAttributes alpha;
+
+            internal bool Update(string value, Size viewport, int fontSize, string family, Color ink, Color halo, int opacity, bool scroll)
+            {
+                if (this.value == value && this.viewport == viewport && this.fontSize == fontSize && this.family == family &&
+                    this.ink == ink && this.halo == halo && this.opacity == opacity && this.scroll == scroll) return false;
+                Dispose();
+                this.value = value;
+                this.viewport = viewport;
+                this.fontSize = fontSize;
+                this.family = family;
+                this.ink = ink;
+                this.halo = halo;
+                this.opacity = opacity;
+                this.scroll = scroll;
+                if (opacity == 0 || viewport.Width <= 0 || string.IsNullOrWhiteSpace(value)) return true;
+
+                text = value.Replace('\r', ' ').Replace('\n', ' ');
+                font = CreateFont(family, fontSize);
+                width = viewport.Width;
+                if (scroll)
+                {
+                    using (var probe = new Bitmap(1, 1))
+                    using (var graphics = Graphics.FromImage(probe))
+                    using (var format = RowFormat(true))
+                    {
+                        graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        width = Math.Max(width, (int)Math.Ceiling(graphics.MeasureString(text, font, int.MaxValue, format).Width) + 3);
+                    }
+                }
+                overflow = width - viewport.Width;
+                strip = new Bitmap(width <= MaximumCachedWidth ? width : viewport.Width, viewport.Height, PixelFormat.Format32bppPArgb);
+                if (opacity < 100) alpha = OpacityAttributes(opacity);
+                Paint(0);
+                return true;
+            }
+
+            private static Font CreateFont(string name, int size)
+            {
+                try
+                {
+                    using (var family = new FontFamily(name))
+                        return new Font(family, size, family.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+                }
+                catch (ArgumentException)
+                {
+                    return new Font(AppSettings.DefaultDesktopCardFont, size, FontStyle.Bold, GraphicsUnit.Pixel);
+                }
+            }
+
+            internal int ScrollOffset(double progress) { return (int)Math.Round(progress * overflow); }
+
+            internal void Draw(Graphics graphics, Rectangle box, int offset)
+            {
+                if (strip == null) return;
+                if (width > MaximumCachedWidth)
+                {
+                    if (offset != paintedOffset) Paint(offset);
+                    offset = 0;
+                }
+                if (alpha == null)
+                {
+                    var state = graphics.Save();
+                    graphics.SetClip(box);
+                    graphics.DrawImageUnscaled(strip, box.X - offset, box.Y);
+                    graphics.Restore(state);
+                }
+                else
+                {
+                    var state = graphics.Save();
+                    graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.DrawImage(strip, box, offset, 0, box.Width, box.Height, GraphicsUnit.Pixel, alpha);
+                    graphics.Restore(state);
+                }
+            }
+
+            private void Paint(int offset)
+            {
+                // Rebuild glyphs at the current pixel size with a fixed one-pixel outline.
+                const int edge = 1;
+                var area = new RectangleF(-offset + edge, 0, Math.Max(1, width - edge * 2), viewport.Height);
+                using (var graphics = Graphics.FromImage(strip))
+                using (var format = RowFormat(overflow > 0))
+                using (var foreground = new SolidBrush(ink))
+                using (var outline = new SolidBrush(halo))
+                {
+                    graphics.Clear(Color.Transparent);
+                    graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    var side = area; side.X -= edge; graphics.DrawString(text, font, outline, side, format);
+                    side.X += edge * 2; graphics.DrawString(text, font, outline, side, format);
+                    side = area; side.Y -= edge; graphics.DrawString(text, font, outline, side, format);
+                    side.Y += edge * 2; graphics.DrawString(text, font, outline, side, format);
+                    graphics.DrawString(text, font, foreground, area, format);
+                }
+                paintedOffset = offset;
+            }
+
+            public void Dispose()
+            {
+                if (strip != null) { strip.Dispose(); strip = null; }
+                if (font != null) { font.Dispose(); font = null; }
+                if (alpha != null) { alpha.Dispose(); alpha = null; }
+                paintedOffset = -1;
+                overflow = 0;
+                value = null;
+            }
+        }
+
+        private struct CardLayout
+        {
+            internal readonly Size Size;
+            internal readonly int Pad, CompactHeight;
+            internal readonly Rectangle Cover, CompactCover, Original, Translation, Title, Artist, Platform, Close, Favorite, Previous, Play, Next, Progress, ProgressHit, Times, PlaybackPanel;
+            internal readonly int OriginalFontSize, TranslationFontSize;
+            internal readonly bool IsPopup;
+            private readonly float scale;
+
+            internal CardLayout(Size size, int originalSize, int translationSize, bool popup) : this()
+            {
+                Size = size;
+                IsPopup = popup;
+                if (popup)
+                {
+                    scale = Math.Min(size.Width / (float)PopupWidth, size.Height / (float)PopupHeight);
+                    Pad = Unit(12);
+                    Cover = new Rectangle(Pad, Pad, Unit(83), Unit(83));
+                    CompactCover = new Rectangle(Pad, Pad, Unit(36), Unit(36));
+                    CompactHeight = CompactCover.Bottom + Pad;
+                    int textLeft = Cover.Right + Unit(12), rightEdge = size.Width - Pad, buttonWidth = Unit(31);
+                    Close = new Rectangle(rightEdge - Unit(26), Unit(8), Unit(26), Unit(26));
+                    Title = new Rectangle(textLeft, Unit(10), Close.Left - textLeft - Unit(5), Unit(26));
+                    Artist = new Rectangle(textLeft, Title.Bottom, rightEdge - textLeft, Unit(19));
+                    Next = new Rectangle(rightEdge - buttonWidth, Unit(63), buttonWidth, Unit(32));
+                    Play = new Rectangle(Next.Left - buttonWidth, Next.Top, buttonWidth, Next.Height);
+                    Previous = new Rectangle(Play.Left - buttonWidth, Next.Top, buttonWidth, Next.Height);
+                    Favorite = new Rectangle(Previous.Left - buttonWidth, Next.Top, buttonWidth, Next.Height);
+                    Platform = new Rectangle(textLeft, Unit(68), Math.Min(Unit(76), Favorite.Left - textLeft - Unit(6)), Unit(22));
+                    Progress = new Rectangle(Pad, size.Height - Unit(14), rightEdge - Pad, Unit(3));
+                    ProgressHit = Rectangle.Inflate(Progress, 0, Unit(8));
+                    return;
+                }
+                scale = Math.Min(size.Width / 550f, size.Height / 216f);
+                Pad = Unit(18);
+                Cover = new Rectangle(Pad, Pad, Unit(86), Unit(86));
+                int left = Cover.Right + Unit(20);
+                int right = size.Width - Pad;
+                int transportTop = size.Height - Unit(82), button = Unit(42);
+                int available = Math.Max(1, transportTop - Cover.Top - Unit(5));
+                float fit = Math.Min(1f, available / (float)Unit((originalSize + translationSize) * 1.5f));
+                OriginalFontSize = Unit(originalSize * fit);
+                TranslationFontSize = Unit(translationSize * fit);
+                Original = new Rectangle(left, Cover.Top + Unit(1), right - left, Unit(originalSize * fit * 1.5f));
+                Translation = new Rectangle(left, Original.Bottom, right - left, Unit(translationSize * fit * 1.5f));
+                int avatar = Unit(46);
+                CompactCover = new Rectangle(Pad, Math.Max(Pad, Original.Top + (Original.Height - avatar) / 2), avatar, avatar);
+                CompactHeight = Math.Max(CompactCover.Bottom, Translation.Bottom) + Pad;
+                PlaybackPanel = new Rectangle(Pad - Unit(5), transportTop - Unit(5), right - Pad + Unit(10), Unit(76));
+                int inset = Unit(8), laneLeft = Pad + inset, laneRight = right - inset;
+                Next = new Rectangle(laneRight - button, transportTop, button, Unit(36));
+                Play = new Rectangle(Next.Left - button, transportTop, button, Unit(36));
+                Previous = new Rectangle(Play.Left - button, transportTop, button, Unit(36));
+                Favorite = new Rectangle(Previous.Left - button, transportTop, button, Unit(36));
+                int metadataWidth = Favorite.Left - laneLeft - Unit(12);
+                Title = new Rectangle(laneLeft, transportTop, metadataWidth, Unit(19));
+                Artist = new Rectangle(laneLeft, Title.Bottom, metadataWidth, Unit(17));
+                Progress = new Rectangle(laneLeft, size.Height - Unit(32), laneRight - laneLeft, Math.Max(2, Unit(3)));
+                ProgressHit = Rectangle.Inflate(Progress, 0, Unit(8));
+                Times = new Rectangle(laneLeft - 1, size.Height - Unit(23), laneRight - laneLeft + 2, Unit(17));
+            }
+
+            internal int Unit(float value) { return Math.Max(1, (int)Math.Round(value * scale)); }
+
+            internal Rectangle CoverAt(float openness)
+            {
+                int top = CompactCover.Top + (int)Math.Round((Cover.Top - CompactCover.Top) * openness);
+                int side = CompactCover.Width + (int)Math.Round((Cover.Width - CompactCover.Width) * openness);
+                return new Rectangle(Cover.Left, top, side, side);
+            }
+
+            internal Rectangle LyricsAt(Rectangle row, float openness)
+            {
+                int compactLeft = CompactCover.Right + Unit(14);
+                int left = compactLeft + (int)Math.Round((row.Left - compactLeft) * openness);
+                // Keep the glyph buffer at a constant width while the row slides.
+                return new Rectangle(left, row.Top, openness == 0 ? row.Right - left : row.Width, row.Height);
+            }
+
+            internal bool IsPlaybackArea(Point point)
+            { return Favorite.Contains(point) || Previous.Contains(point) || Play.Contains(point) || Next.Contains(point) || ProgressHit.Contains(point); }
+            internal Corner CornerAt(Point point)
+            {
+                int edge = Unit(25);
+                if (point.Y < edge)
+                {
+                    if (point.X < edge) return Corner.TopLeft;
+                    if (point.X >= Size.Width - edge) return Corner.TopRight;
+                }
+                if (point.Y >= Size.Height - edge)
+                {
+                    if (point.X < edge) return Corner.BottomLeft;
+                    if (point.X >= Size.Width - edge) return Corner.BottomRight;
+                }
+                return Corner.None;
+            }
+        }
+    }
+}

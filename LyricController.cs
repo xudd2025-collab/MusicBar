@@ -390,6 +390,7 @@ namespace MusicBar
         public void ApplyDocument(LyricDocument document)
         {
             CancelRequest();
+            document = document.CompletedDocument ?? document;
             LrcParser.EnsureTranslation(document);
             Document = document;
             automaticDocument = false;
@@ -437,6 +438,8 @@ namespace MusicBar
         public void UsePlayerClock() { ManualMode = false; ManualPlaying = false; UpdateLine(); Notify(); }
         private void UpdateLine()
         {
+            LyricDocument completed = Document == null ? null : Document.CompletedDocument;
+            if (completed != null) Document = completed;
             if (Document != translatedDocument || (Document != null && observedTranslation != (Document.Translation ?? "")))
             {
                 if (Document != null) LrcParser.EnsureTranslation(Document);
@@ -462,7 +465,8 @@ namespace MusicBar
                     if (index + 1 >= 0 && index + 1 < Document.Lines.Count) next = Document.Lines[index + 1].Text;
                     if (index >= 0)
                     {
-                        if (Settings.ShowTranslation) translation = LrcParser.GetTranslationForLine(Document, index);
+                        if (Settings.ShowTranslation || Settings.DesktopCardEnabled && Settings.DesktopCardTranslation)
+                            translation = LrcParser.GetTranslationForLine(Document, index);
                         double end = index + 1 < Document.Lines.Count ? Document.Lines[index + 1].Seconds : Snapshot.DurationSeconds;
                         double singingEnd = end;
                         if (Settings.HideInstrumental && end - Document.Lines[index].Seconds >= Math.Max(20, Settings.InstrumentalHoldSeconds + 4))
@@ -505,13 +509,22 @@ namespace MusicBar
             Current = current; Next = next; CurrentTranslation = translation; IsSongInfo = showingSongInfo; CurrentLineIndex = lineIndex;
             if (changed) Notify();
         }
+        internal bool ShowPlayerTrack
+        {
+            get { return Snapshot.HasTrack && (Snapshot.IsPlaying || !Settings.HideWhenPaused); }
+        }
+
+        internal bool ShowPlaybackContent
+        {
+            get { return ManualMode ? ManualPlaying || !Settings.HideWhenPaused : ShowPlayerTrack; }
+        }
+
         public bool ShouldDisplay
         {
             get
             {
                 if (Settings.PreviewEnabled) return true;
-                if (!Settings.OverlayEnabled || string.IsNullOrWhiteSpace(Current)) return false;
-                return !Settings.HideWhenPaused || (ManualMode ? ManualPlaying : Snapshot.IsPlaying);
+                return Settings.OverlayEnabled && ShowPlaybackContent && !string.IsNullOrWhiteSpace(Current);
             }
         }
         private bool IsTrackHeading(string text)

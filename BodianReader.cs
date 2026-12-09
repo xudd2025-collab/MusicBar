@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -129,7 +130,7 @@ namespace MusicBar
             return pid;
         }
 
-        private static Transport ReadWindow(IntPtr frame)
+        private static Transport ReadWindow(IntPtr frame, bool locateControls = false)
         {
             try
             {
@@ -145,7 +146,15 @@ namespace MusicBar
                     if (children.Count >= 4)
                     {
                         Transport result = ReadTransport(children);
-                        if (result != null) return result;
+                        if (result != null)
+                        {
+                            if (locateControls)
+                            {
+                                result.View = view;
+                                LocateControls(children, result);
+                            }
+                            return result;
+                        }
                     }
                     // The transport is usually the last sibling, after the active page.
                     for (int i = children.Count - 1; i >= 0; i--)
@@ -179,6 +188,9 @@ namespace MusicBar
             internal string Title, Artist;
             internal bool IsPlaying;
             internal double? Percent;
+            internal IntPtr View, Frame;
+            internal Rectangle Heart, PlayButton, PreviousButton, NextButton;
+            internal long SongId;
         }
 
         private static Transport ReadTransport(List<IAccessible> bar)
@@ -210,6 +222,152 @@ namespace MusicBar
                 double.TryParse(progress.Substring(0, progress.Length - 1), NumberStyles.Number, CultureInfo.InvariantCulture, out percent) && percent >= 0 && percent <= 100)
                 result.Percent = percent;
             return result;
+        }
+
+        internal static DesktopFavoriteState ReadFavorite(MusicSnapshot track)
+        {
+            Point point;
+            var bar = FindControl(track, transport => transport.Heart, out point);
+            return bar == null ? DesktopFavoriteState.Unavailable : ReadFavoriteCache(bar.SongId);
+        }
+
+        internal static bool ToggleFavorite(MusicSnapshot track)
+        {
+            Point point;
+            var bar = FindControl(track, transport => transport.Heart, out point);
+            return bar != null && ClickControl(bar.View, point);
+        }
+
+        internal static bool CanControlPlayback(MusicSnapshot track)
+        {
+            Point point;
+            return FindControl(track, transport => transport.PlayButton, out point) != null;
+        }
+
+        internal static bool SetPlayback(MusicSnapshot track, bool play)
+        {
+            Point point;
+            var bar = FindControl(track, transport => transport.PlayButton, out point);
+            if (bar == null) return false;
+            uint pid;
+            if (GetWindowThreadProcessId(bar.View, out pid) == 0) return false;
+            bool isPlaying = bar.Frame == GetForegroundWindow() ? bar.IsPlaying : BodianAudioSession.IsActive(pid);
+            return isPlaying == play || ClickControl(bar.View, point);
+        }
+
+        internal static bool Skip(MusicSnapshot track, bool forward)
+        {
+            Point point;
+            var bar = FindControl(track, transport => forward ? transport.NextButton : transport.PreviousButton, out point);
+            return bar != null && ClickControl(bar.View, point);
+        }
+
+        private static bool ClickControl(IntPtr view, Point point)
+        {
+            var coordinates = new IntPtr((point.Y << 16) | point.X);
+            IntPtr result;
+            // Direct the mouse messages to the Flutter client without moving the pointer.
+            bool pressed = SendMessageTimeout(view, 0x0201, new IntPtr(1), coordinates, 2, 180, out result) != IntPtr.Zero;
+            bool released = SendMessageTimeout(view, 0x0202, IntPtr.Zero, coordinates, 2, 180, out result) != IntPtr.Zero;
+            return pressed && released;
+        }
+
+        private static Transport FindControl(MusicSnapshot track, Func<Transport, Rectangle> selectButton, out Point point)
+        {
+            point = Point.Empty;
+            if (track == null || track.Player != MusicPlayer.Bodian || !track.HasTrack) return null;
+            IntPtr frame = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "BODIAN_FLUTTER_WIN32_WINDOW", null);
+            uint pid;
+            if (frame == IntPtr.Zero || !IsWindowVisible(frame) ||
+                GetWindowThreadProcessId(frame, out pid) == 0 || !IsBodian(pid)) return null;
+            var bar = ReadWindow(frame, true);
+            if (bar == null) return null;
+            Rectangle button = selectButton(bar);
+            if (button.IsEmpty) return null;
+            var latest = ReadLatestPlayback();
+            // A minimized Flutter window retains its control positions but its song
+            // labels can lag. Require the most recent playback record as well.
+            if (latest == null || !ControlMatches(track, latest.Track, bar.Title, bar.Artist) ||
+                !long.TryParse(latest.Track.PlatformTrackId, NumberStyles.None, CultureInfo.InvariantCulture, out bar.SongId) || bar.SongId <= 0)
+                return null;
+
+            NativeRect bounds;
+            var corner = new Point(button.Left, button.Top);
+            if (!IsWindowVisible(frame) || !IsWindowVisible(bar.View) ||
+                !GetClientRect(bar.View, out bounds) || !ScreenToClient(bar.View, ref corner) ||
+                corner.X < 0 || corner.Y < 0 || corner.X + button.Width > bounds.Right ||
+                corner.Y + button.Height > bounds.Bottom || bounds.Bottom - corner.Y > 3 * button.Height)
+                return null;
+            point = new Point(corner.X + button.Width / 2, corner.Y + button.Height / 2);
+            bar.Frame = frame;
+            return point.X <= short.MaxValue && point.Y <= short.MaxValue ? bar : null;
+        }
+
+        internal static bool ControlMatches(MusicSnapshot track, MusicSnapshot latest, string title, string artist)
+        {
+            return ArtistKey(artist).Length > 0 && SameRecording(track, latest) &&
+                string.Equals(MetadataKey(track.Title), MetadataKey(title), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(ArtistKey(track.Artist), ArtistKey(artist), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(MetadataKey(latest.Title), MetadataKey(title), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(ArtistKey(latest.Artist), ArtistKey(artist), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void LocateControls(List<IAccessible> bar, Transport transport)
+        {
+            for (int i = 1; i + 3 < bar.Count; i++)
+            {
+                if (bar[i].get_accName(0) != "上一曲" || bar[i + 2].get_accName(0) != "下一曲") continue;
+                string play = bar[i + 1].get_accName(0);
+                if (play != "播放" && play != "暂停") continue;
+                // In both playback pages, Flutter exposes the heart and repeat controls
+                // as unnamed graphics on either side of Previous / Play / Next.
+                if (!IsUnnamedGraphic(bar[i - 1]) || !IsUnnamedGraphic(bar[i + 3])) continue;
+                var heart = AccessibleBounds(bar[i - 1]);
+                var previous = AccessibleBounds(bar[i]);
+                var playBounds = AccessibleBounds(bar[i + 1]);
+                var next = AccessibleBounds(bar[i + 2]);
+                if (!MatchesFavoriteRow(heart, previous, playBounds, next, AccessibleBounds(bar[i + 3]))) continue;
+                if (!transport.Heart.IsEmpty)
+                {
+                    transport.Heart = transport.PreviousButton = transport.PlayButton = transport.NextButton = Rectangle.Empty;
+                    return;
+                }
+                transport.Heart = heart;
+                transport.PreviousButton = previous;
+                transport.PlayButton = playBounds;
+                transport.NextButton = next;
+            }
+        }
+
+        private static bool IsUnnamedGraphic(IAccessible node)
+        {
+            return Convert.ToInt32(node.get_accRole(0)) == 40 && string.IsNullOrWhiteSpace(node.get_accName(0)) &&
+                (Convert.ToInt32(node.get_accState(0)) & 0x8001) == 0;
+        }
+
+        private static Rectangle AccessibleBounds(IAccessible node)
+        {
+            int x, y, width, height;
+            node.accLocation(out x, out y, out width, out height, 0);
+            return new Rectangle(x, y, width, height);
+        }
+
+        internal static bool MatchesFavoriteRow(Rectangle heart, Rectangle previous, Rectangle play, Rectangle next, Rectangle repeat)
+        {
+            if (heart.Height <= 0 || heart.Width <= 0 || previous.Height <= 0 || play.Height <= 0 || next.Height <= 0 || repeat.Height <= 0)
+                return false;
+            var row = new[] { previous, play, next, repeat };
+            Rectangle left = heart;
+            foreach (var button in row)
+            {
+                int gap = button.Left - left.Right;
+                if (button.Width <= 0 || gap < 0 || gap > heart.Width ||
+                    Math.Abs(button.Top + button.Height / 2 - heart.Top - heart.Height / 2) > heart.Height / 4) return false;
+                left = button;
+            }
+            return Math.Abs(previous.Width - heart.Width) <= heart.Width / 4 &&
+                Math.Abs(repeat.Width - heart.Width) <= heart.Width / 4 &&
+                Math.Abs(previous.Left - heart.Right - (repeat.Left - next.Right)) <= heart.Width / 4;
         }
 
         private MusicSnapshot ReadBar(Transport transport, DateTime now)
@@ -452,8 +610,49 @@ namespace MusicBar
 
         private static T ReadHistory<T>(string sql, Func<IntPtr, T> read) where T : class
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                @"cn.wenyu.bodian\bodian_pc\database\songDB.db");
+            return ReadDatabase(Path.Combine(DatabaseDirectory(), "songDB.db"), sql, read);
+        }
+
+        private static string DatabaseDirectory()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"cn.wenyu.bodian\bodian_pc\database");
+        }
+
+        private static DesktopFavoriteState ReadFavoriteCache(long songId)
+        {
+            const string suffix = "_self_collect_songlist.db";
+            string[] paths;
+            try { paths = Directory.GetFiles(DatabaseDirectory(), "*" + suffix); }
+            catch (IOException) { return DesktopFavoriteState.Unknown; }
+            catch (UnauthorizedAccessException) { return DesktopFavoriteState.Unknown; }
+            // Each account has its own cache. If more than one is present, leave the
+            // status unknown until the active account can be identified independently.
+            if (paths.Length != 1) return DesktopFavoriteState.Unknown;
+            string account = Path.GetFileNameWithoutExtension(paths[0]).Replace("_self_collect_songlist", "");
+            const string sql = "SELECT json, (SELECT COUNT(*) FROM songs_data), " +
+                "EXISTS(SELECT 1 FROM songs_data WHERE id = ?) FROM song_list LIMIT 2";
+            var state = ReadDatabase(paths[0], sql, statement =>
+            {
+                if (sqlite3_bind_int64(statement, 1, songId) != 0 || sqlite3_step(statement) != 100) return null;
+                int length = sqlite3_column_bytes16(statement, 0);
+                if (length <= 0 || length > 65536) return null;
+                var list = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                    Marshal.PtrToStringUni(sqlite3_column_text16(statement, 0), length / 2));
+                object creator, source, type, count;
+                if (list == null || !list.TryGetValue("creatorId", out creator) || !list.TryGetValue("sourceType", out source) ||
+                    !list.TryGetValue("type", out type) || !list.TryGetValue("musicCount", out count) ||
+                    Convert.ToString(creator, CultureInfo.InvariantCulture) != account || !Equals(source, 5) || !Equals(type, 4)) return null;
+                string result = Marshal.PtrToStringUni(sqlite3_column_text16(statement, 2));
+                if (result == "0" && Convert.ToString(count, CultureInfo.InvariantCulture) !=
+                    Marshal.PtrToStringUni(sqlite3_column_text16(statement, 1))) return null;
+                return sqlite3_step(statement) == 101 ? result : null;
+            });
+            return state == "1" ? DesktopFavoriteState.Favorited : state == "0" ? DesktopFavoriteState.NotFavorited : DesktopFavoriteState.Unknown;
+        }
+
+        private static T ReadDatabase<T>(string path, string sql, Func<IntPtr, T> read) where T : class
+        {
             if (!File.Exists(path)) return null;
             IntPtr db = IntPtr.Zero, statement = IntPtr.Zero;
             try
@@ -487,13 +686,15 @@ namespace MusicBar
             {
                 string json = Marshal.PtrToStringUni(sqlite3_column_text16(statement, 0), size / 2);
                 var record = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-                object title, artist, duration, album;
+                object title, artist, duration, album, cover;
                 double seconds;
                 if (record != null && record.TryGetValue("name", out title) && record.TryGetValue("artist", out artist) &&
                     record.TryGetValue("duration", out duration) && double.TryParse(Convert.ToString(duration, CultureInfo.InvariantCulture),
                     NumberStyles.Number, CultureInfo.InvariantCulture, out seconds))
                     return new MusicSnapshot { Player = MusicPlayer.Bodian, Title = title as string ?? "", Artist = artist as string ?? "",
                         Album = record.TryGetValue("album", out album) ? album as string ?? "" : "", DurationSeconds = seconds,
+                        DesktopArtworkUrl = record.TryGetValue("albumPic", out cover) && cover is string && !string.IsNullOrWhiteSpace((string)cover)
+                            ? (string)cover : record.TryGetValue("albumPic120", out cover) ? cover as string ?? "" : "",
                         PlatformTrackId = Marshal.PtrToStringUni(sqlite3_column_text16(statement, 1)) ?? "" };
             }
             catch (ArgumentException) { }
@@ -538,8 +739,14 @@ namespace MusicBar
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out NativeRect bounds);
+        [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref Point point);
+        [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
+            IntPtr lParam, uint flags, uint timeout, out IntPtr result);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_prepare_v2(IntPtr db, string sql, int length, out IntPtr statement, IntPtr tail);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_bind_int64(IntPtr statement, int index, long value);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_step(IntPtr statement);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern int sqlite3_column_bytes16(IntPtr statement, int column);
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr sqlite3_column_text16(IntPtr statement, int column);

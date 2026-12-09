@@ -29,6 +29,11 @@ internal static class NetEaseBridgeChecks
         var now=DateTime.UtcNow;var s=NetEaseBridgeReader.ParseSample(Sample(43.123,200.456,"Playing"),now.AddSeconds(-5));
         Check(s!=null&&s.HasTimeline&&s.IsPlaying&&s.Title=="Song"&&s.Artist=="Artist"&&s.Album=="Album","metadata and native clock");
         Check(s.PlatformTrackId=="123","native recording ID retained");
+        Check(!s.NetEaseCanSeek,"old or incomplete bridge samples don't enable seek");
+        var seekable=Sample(43.123,200.456,"Playing");seekable["seek"]=true;
+        Check(NetEaseBridgeReader.ParseSample(seekable,now).NetEaseCanSeek,"verified range enables seeking");
+        seekable["seek"]="true";
+        Check(!NetEaseBridgeReader.ParseSample(seekable,now).NetEaseCanSeek,"malformed seek flag is ignored");
         Check(Math.Abs(s.CurrentPosition-43.123)<.000001&&!s.InterpolateTimeline,"stalled native samples never advance with a timer");
         s=NetEaseBridgeReader.ParseSample(Sample(43.123,200.456,"Pause"),now);Check(!s.IsPlaying&&s.CurrentPosition==43.123,"pause position holds");
         s=NetEaseBridgeReader.ParseSample(Sample(7.1,200.456,"Playing"),now);Check(s.CurrentPosition==7.1,"backward seeks use current sample");
@@ -53,12 +58,28 @@ internal static class NetEaseBridgeChecks
         Check(NetEaseBridgeReader.IsPlayerPage("orpheus://orpheus/pub/hybrid/index.html"),"NetEase app page accepted");
         Check(NetEaseBridgeReader.IsPlayerPage("orpheus://orpheus/pub/app.html"),"current installed app page accepted");
         Check(!NetEaseBridgeReader.IsPlayerPage("https://music.163.com/"),"web pages refused");
+        stage="favorite player control";VerifyFavoriteExpression();
         stage="progress clock";VerifyProgressClock(now);
         stage="bridge interruption";VerifyBridgeInterruption(now);
         stage="launch arguments";VerifyLaunchArguments();
         stage="direct native-ID lyrics";VerifyDirectLyrics().GetAwaiter().GetResult();
         stage="integration recovery";VerifyIntegrationRecovery();
         Console.WriteLine("NetEase bridge checks passed: "+passed);
+    }
+    static void VerifyFavoriteExpression()
+    {
+        var track = new MusicSnapshot { Player = MusicPlayer.NetEase, Title = "曲名 \"Live\"", Artist = "艺人", PlatformTrackId = "123" };
+        string read = NetEaseBridgeReader.FavoriteExpression(track, false), toggle = NetEaseBridgeReader.FavoriteExpression(track, true);
+        Check(read.Contains("tid_redstar_btn") && !read.Contains(".click()") && toggle.Contains("heart.click()"), "only the explicit command can click the playback favorite");
+        Check(toggle.Contains("id!==String(q.trackId)") && toggle.Contains("id!==expected.id") && toggle.Contains("曲名 \\\"Live\\\""), "verify current recording and encode user-visible metadata");
+        track.PlatformTrackId = "1&other=2";
+        Check(NetEaseBridgeReader.FavoriteExpression(track, true) == null, "reject malformed recording ID before contacting the player");
+        track.PlatformTrackId = "";
+        Check(NetEaseBridgeReader.FavoriteExpression(track, true) != null, "a Windows media snapshot can verify the song by title and artist");
+        track.Artist = "";
+        Check(NetEaseBridgeReader.FavoriteExpression(track, true) == null, "title alone cannot click the player's favorite");
+        track.Player = MusicPlayer.Bodian; track.PlatformTrackId = "123";
+        Check(NetEaseBridgeReader.FavoriteExpression(track, true) == null, "favorite command only operates the intended player");
     }
     static void VerifyBridgeInterruption(DateTime now)
     {

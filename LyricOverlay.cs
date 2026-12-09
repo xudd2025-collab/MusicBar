@@ -406,6 +406,7 @@ namespace MusicBar
         private readonly LineDrawing _previewCurrentLine = new LineDrawing();
         private readonly LineDrawing _previewSecondLine = new LineDrawing();
         private readonly ContextMenuStrip _menu;
+        private readonly TaskbarCover _songCover = new TaskbarCover();
         private readonly object _cacheLock = new object();
         private AppSettings _settings = new AppSettings();
         private string _current = "";
@@ -418,6 +419,7 @@ namespace MusicBar
         private double _pauseStarted;
         private double _pausedSeconds;
         private bool _hasContent;
+        private bool _showSongCover;
         private bool _preview;
         private bool _dirty = true;
         private volatile bool _scanBusy;
@@ -449,6 +451,8 @@ namespace MusicBar
         private int _pendingHorizontalNudge;
 
         public event EventHandler OpenSettingsRequested;
+        internal event EventHandler SongCoverClicked;
+        internal Rectangle SongCoverBounds { get { return _songCover.Bounds; } }
         public event EventHandler ExitRequested;
         public event EventHandler<OverlayPositionChangedEventArgs> PositionChanged;
         public event EventHandler<OverlayPositionChangedEventArgs> DragCompleted;
@@ -467,6 +471,10 @@ namespace MusicBar
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add("退出歌词工具", null, delegate { Raise(ExitRequested); });
             ContextMenuStrip = _menu;
+            _songCover.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) Raise(SongCoverClicked);
+            };
             _layoutTimer = new Timer();
             _layoutTimer.Interval = 250;
             _layoutTimer.Tick += delegate { RefreshOverlay(); };
@@ -565,6 +573,17 @@ namespace MusicBar
         public void SetLyrics(string current, string next, bool hasContent)
         {
             SetLyrics(current, next, "", hasContent, false);
+        }
+
+        internal void SetSongCover(bool visible, Bitmap artwork)
+        {
+            bool changed = _showSongCover != visible;
+            _showSongCover = visible;
+            if (_songCover.SetArtwork(visible ? artwork : null) || changed)
+            {
+                _dirty = true;
+                RefreshOverlay();
+            }
         }
 
         public void SetLyrics(string current, string next, string translation, bool hasContent, bool resetScroll = false)
@@ -685,7 +704,7 @@ namespace MusicBar
         {
             if (_disposed || IsDisposed || Disposing) return;
             bool hasText = _hasContent && (!string.IsNullOrWhiteSpace(_current) || !string.IsNullOrWhiteSpace(SecondText(false)));
-            if (!_settings.OverlayEnabled || (!_preview && !hasText))
+            if (!_settings.OverlayEnabled || (!_preview && !hasText && !_showSongCover))
             {
                 HideOverlay(_settings.OverlayEnabled ? "等待歌词" : "歌词显示已关闭");
                 return;
@@ -814,6 +833,17 @@ namespace MusicBar
             if (!Visible) Show();
             // Native positioning explicitly forbids activation, including after Explorer restarts.
             OverlayNative.SetWindowPos(Handle, new IntPtr(-1), layout.Bounds.X, layout.Bounds.Y, layout.Bounds.Width, layout.Bounds.Height, 0x0010 | 0x0200);
+            var cover = CoverSlot(layout.Rotate ? layout.Bounds.Height : layout.Bounds.Width,
+                layout.Rotate ? layout.Bounds.Width : layout.Bounds.Height, layout.Scale, _preview);
+            if (cover.IsEmpty) _songCover.Hide();
+            else
+            {
+                if (layout.Rotate)
+                    cover = new Rectangle(layout.RotateClockwise ? layout.Bounds.Width - cover.Bottom : cover.Top,
+                        layout.RotateClockwise ? cover.Left : layout.Bounds.Height - cover.Right, cover.Width, cover.Height);
+                cover.Offset(layout.Bounds.Location);
+                _songCover.Present(cover);
+            }
             _paintedBounds = layout.Bounds;
             if (!_settings.ClickThrough) Cursor = layout.Rotate ? Cursors.SizeNS : Cursors.SizeWE;
             LayoutStatus = _dragging ? "正在拖动歌词，松开鼠标保存位置"
@@ -1090,6 +1120,7 @@ namespace MusicBar
                     using (SolidBrush grip = new SolidBrush(Color.FromArgb(185, _settings.Highlight)))
                         for (int i = -1; i <= 1; i++) graphics.FillEllipse(grip, 7 * scale, height / 2f + i * 5 * scale - scale, 2 * scale, 2 * scale);
                 }
+                if (!preview && !_hasContent) return bitmap;
                 string current = preview ? "预览 · 风吹过的地方，你的歌正在播放" : _current;
                 string next = SecondText(preview);
                 int maximumCharacters = preview || _lineKey.Length > 0 ? _settings.MaxCharactersPerLine : 0;
@@ -1109,6 +1140,8 @@ namespace MusicBar
                 float verticalMargin = Math.Max(2, 2 * scale);
                 float rowGap = lines == 2 ? Math.Max(1, scale) : 0;
                 float leftMargin = unlocked ? Math.Max(margin, 18 * scale) : margin;
+                var cover = CoverSlot(width, height, scale, preview || stationary);
+                if (!cover.IsEmpty) leftMargin = cover.Right + Math.Max(4, 6 * scale);
                 float innerWidth = Math.Max(1, width - leftMargin - margin);
                 float watermarkWidth = _settings.AuthorWatermarkDismissed ? 0 : Math.Min(160 * scale, innerWidth * .35f);
                 float watermarkGap = watermarkWidth > 0 ? Math.Min(8 * scale, innerWidth * .04f) : 0;
@@ -1149,6 +1182,14 @@ namespace MusicBar
                 if (stationary) { first.Dispose(); second.Dispose(); }
             }
             return bitmap;
+        }
+
+        private Rectangle CoverSlot(int width, int height, float scale, bool preview)
+        {
+            if (preview || !_showSongCover) return Rectangle.Empty;
+            int left = (int)Math.Ceiling(_settings.ClickThrough ? Math.Max(2, 4 * scale) : Math.Max(2, 18 * scale));
+            int side = Math.Min(height - 4, Math.Min((width - left) / 4, (int)Math.Round(40 * scale)));
+            return side >= 14 ? new Rectangle(left, (height - side) / 2, side, side) : Rectangle.Empty;
         }
 
         private static void DrawAuthorWatermark(Graphics graphics, RectangleF bounds, float scale)
@@ -1196,26 +1237,7 @@ namespace MusicBar
 
         private bool Present(Bitmap bitmap, Rectangle bounds)
         {
-            IntPtr screenDc = OverlayNative.GetDC(IntPtr.Zero);
-            IntPtr memoryDc = IntPtr.Zero, nativeBitmap = IntPtr.Zero, previous = IntPtr.Zero;
-            try
-            {
-                memoryDc = OverlayNative.CreateCompatibleDC(screenDc);
-                nativeBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
-                previous = OverlayNative.SelectObject(memoryDc, nativeBitmap);
-                OverlayNative.Point destination = new OverlayNative.Point(bounds.X, bounds.Y);
-                OverlayNative.Point source = new OverlayNative.Point(0, 0);
-                OverlayNative.Size size = new OverlayNative.Size(bitmap.Width, bitmap.Height);
-                OverlayNative.BlendFunction blend = new OverlayNative.BlendFunction { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
-                return OverlayNative.UpdateLayeredWindow(Handle, screenDc, ref destination, ref size, memoryDc, ref source, 0, ref blend, 2);
-            }
-            finally
-            {
-                if (previous != IntPtr.Zero && memoryDc != IntPtr.Zero) OverlayNative.SelectObject(memoryDc, previous);
-                if (nativeBitmap != IntPtr.Zero) OverlayNative.DeleteObject(nativeBitmap);
-                if (memoryDc != IntPtr.Zero) OverlayNative.DeleteDC(memoryDc);
-                if (screenDc != IntPtr.Zero) OverlayNative.ReleaseDC(IntPtr.Zero, screenDc);
-            }
+            return OverlayNative.PresentLayeredWindow(Handle, bitmap, bounds.Location);
         }
 
         private void ApplyMouseMode()
@@ -1232,6 +1254,7 @@ namespace MusicBar
             _animationTimer.Stop();
             if (_dragging) FinishDrag();
             LayoutStatus = reason;
+            _songCover.Hide();
             if (Visible) Hide();
         }
 
@@ -1359,9 +1382,153 @@ namespace MusicBar
                 _secondLine.Dispose();
                 _previewCurrentLine.Dispose();
                 _previewSecondLine.Dispose();
+                _songCover.Dispose();
                 _menu.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        private sealed class TaskbarCover : Form
+        {
+            private readonly Timer hoverTimer = new Timer { Interval = 16 };
+            private Bitmap source, artwork;
+            private int hover;
+            private bool hovered, pressed, dirty = true;
+
+            internal TaskbarCover()
+            {
+                Text = "MusicBar 任务栏封面";
+                AutoScaleMode = AutoScaleMode.None;
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                Cursor = Cursors.Hand;
+                SetStyle(ControlStyles.StandardClick, true);
+                hoverTimer.Tick += delegate
+                {
+                    int end = hovered ? 6 : 0;
+                    hover += Math.Sign(end - hover);
+                    if (hover == end) hoverTimer.Stop();
+                    Redraw();
+                };
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    var parameters = base.CreateParams;
+                    parameters.ExStyle |= 0x00080000 | 0x00000080 | 0x08000000; // LAYERED, TOOLWINDOW, NOACTIVATE
+                    return parameters;
+                }
+            }
+
+            internal bool SetArtwork(Bitmap image)
+            {
+                if (source == image) return false;
+                source = image;
+                if (artwork != null) artwork.Dispose();
+                artwork = image == null ? null : new Bitmap(image);
+                dirty = true;
+                return true;
+            }
+
+            internal void Present(Rectangle bounds)
+            {
+                if (Bounds != bounds || dirty || !Visible)
+                {
+                    Bounds = bounds;
+                    Redraw();
+                }
+                if (!Visible) Show();
+                OverlayNative.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013 | 0x0200);
+            }
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                hovered = true;
+                hoverTimer.Start();
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                hovered = pressed = false;
+                hoverTimer.Start();
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                pressed = true;
+                Redraw();
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                pressed = false;
+                Redraw();
+            }
+
+            protected override void OnVisibleChanged(EventArgs e)
+            {
+                base.OnVisibleChanged(e);
+                if (Visible || Disposing || IsDisposed) return;
+                hoverTimer.Stop();
+                hovered = pressed = false;
+                hover = 0;
+            }
+
+            private void Redraw()
+            {
+                if (Width < 14 || Height < 14) return;
+                using (var surface = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
+                using (var graphics = Graphics.FromImage(surface))
+                {
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    float inset = 1 + (1 - hover / 6f) * Math.Max(1, Width * .08f) + (pressed ? 2 : 0);
+                    var box = new RectangleF(inset, inset, Width - 2 * inset, Height - 2 * inset);
+                    using (var hit = new SolidBrush(Color.FromArgb(1, 0, 0, 0))) graphics.FillRectangle(hit, 0, 0, Width, Height);
+                    using (var rounded = Theme.RoundPath(box, Width * .23f))
+                    using (var fill = new SolidBrush(Color.FromArgb(68, 113, 175)))
+                    using (var border = new Pen(Color.FromArgb(144 + hover * 18, Color.White)))
+                    {
+                        graphics.FillPath(fill, rounded);
+                        var saved = graphics.Save();
+                        graphics.SetClip(rounded);
+                        if (artwork == null)
+                        {
+                            using (var font = new Font("Segoe UI Symbol", Math.Max(8, box.Width * .5f), FontStyle.Regular, GraphicsUnit.Pixel))
+                            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                                graphics.DrawString("♫", font, Brushes.White, box, format);
+                        }
+                        else
+                        {
+                            int side = Math.Min(artwork.Width, artwork.Height);
+                            var crop = new RectangleF((artwork.Width - side) / 2f, (artwork.Height - side) / 2f, side, side);
+                            graphics.DrawImage(artwork, box, crop, GraphicsUnit.Pixel);
+                        }
+                        graphics.Restore(saved);
+                        graphics.DrawPath(border, rounded);
+                    }
+                    dirty = !OverlayNative.PresentLayeredWindow(Handle, surface, Location);
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && !IsDisposed)
+                {
+                    hoverTimer.Dispose();
+                    if (artwork != null) artwork.Dispose();
+                }
+                base.Dispose(disposing);
+            }
         }
     }
 }

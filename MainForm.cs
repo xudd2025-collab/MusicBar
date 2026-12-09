@@ -16,6 +16,8 @@ namespace MusicBar
     {
         private readonly LyricController controller;
         private readonly LyricOverlay overlay;
+        private readonly DesktopLyricCard desktopCard;
+        private DesktopLyricCard taskbarPopup;
         private readonly NotifyIcon tray;
         private readonly Panel content = new Panel { BackColor = Color.Transparent };
         private enum SettingsPage { Player, Library, Appearance, Placement, General, Updates, About }
@@ -30,6 +32,9 @@ namespace MusicBar
         private DateTime neteaseStartDeadline;
         private bool verifyingNetEaseStart;
         private CheckBox qqSwitch, neteaseSwitch, bodianSwitch, overlaySwitch, onlineSwitch, positionLock;
+        private CheckBox desktopEnabled;
+        private readonly System.Windows.Forms.Timer desktopAppearanceTimer = new System.Windows.Forms.Timer { Interval = 300 };
+        private readonly List<string> installedFontNames = new List<string>();
         private ComboBox preferred, lyricSource, positionAlignment;
         private TextBox query;
         private ListBox results;
@@ -97,6 +102,7 @@ namespace MusicBar
         {
             this.controller = controller;
             this.overlay = overlay;
+            desktopCard = new DesktopLyricCard(controller);
             appHotkey = new AppHotkey(ToggleWindow);
             RefreshTheme(DateTime.Now);
             pendingTrayStartup = startInTray;
@@ -113,7 +119,7 @@ namespace MusicBar
             MinimumSize = new Size(1050, 780);
             StartPosition = FormStartPosition.CenterScreen;
             BuildInterface();
-            Theme.BindWindow(this, delegate { refreshShellAppearance(); refreshTrackArtwork(); });
+            Theme.BindWindow(this, delegate { refreshShellAppearance(); refreshTrackArtwork(); SyncPaletteControls(); });
             var menu = Theme.Menu();
             menu.Items.Add("打开插件和歌词设置", null, delegate { RestoreWindow(); });
             menu.Items.Add("显示 / 隐藏任务栏歌词", null, delegate
@@ -122,11 +128,30 @@ namespace MusicBar
                 updating = true; overlaySwitch.Checked = controller.Settings.OverlayEnabled; updating = false;
                 Apply(false);
             });
+            menu.Items.Add("显示 / 隐藏桌面歌词", null, delegate { desktopEnabled.Checked = !desktopEnabled.Checked; });
             menu.Items.Add("锁定 / 解锁歌词拖动", null, delegate { TogglePositionLock(); });
             menu.Items.Add("退出", null, delegate { ExitApplication(); });
             tray = new NotifyIcon { Icon = Icon, Text = "MusicBar · 任务栏歌词", ContextMenuStrip = menu, Visible = false };
             tray.DoubleClick += delegate { RestoreWindow(); };
             overlay.OpenSettingsRequested += delegate { RestoreWindow(); };
+            desktopCard.ArtworkLoaded += delegate(string key, Bitmap image)
+            {
+                if (taskbarPopup != null) taskbarPopup.UseArtwork(key, image);
+                PlaybackFrameChanged(this, EventArgs.Empty);
+            };
+            overlay.SongCoverClicked += delegate
+            {
+                if (taskbarPopup == null)
+                {
+                    taskbarPopup = new DesktopLyricCard(controller, true);
+                    taskbarPopup.ArtworkLoaded += delegate(string key, Bitmap image)
+                    {
+                        desktopCard.UseArtwork(key, image);
+                        PlaybackFrameChanged(this, EventArgs.Empty);
+                    };
+                }
+                taskbarPopup.ToggleTaskbarPopup(overlay.SongCoverBounds, desktopCard.CurrentArtwork);
+            };
             overlay.ExitRequested += delegate { ExitApplication(); };
             overlay.PositionChanged += delegate(object sender, OverlayPositionChangedEventArgs args)
             {
@@ -147,9 +172,11 @@ namespace MusicBar
                 if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSettingsWindow(); }
             };
             Resize += delegate { if (WindowState == FormWindowState.Minimized) { HideSettingsWindow(); } };
+            VisibleChanged += delegate { if (Visible) ControllerChanged(this, EventArgs.Empty); };
             Shown += delegate
             {
                 UpdateHotkey();
+                desktopCard.ApplySettings();
                 if (pendingTrayStartup) BeginInvoke((MethodInvoker)delegate { if (pendingTrayStartup) { pendingTrayStartup = false; HideSettingsWindow(); } });
                 else ShowInstalledUpdate();
             };
@@ -416,18 +443,18 @@ namespace MusicBar
             var display = SettingsGrid("显示样式");
             var style = Theme.Combo(); style.AccessibleName = "字体风格"; style.Items.AddRange(new object[] { "清晰雅黑 · 加粗", "轻盈等线 · 常规", "自定义字体" });
             SyncFontStyle(style); AddSetting(display, "字体风格", style, "两款推荐风格可切换，保留你选择的颜色。");
-            var family = Theme.Combo();
             using (var fonts = new System.Drawing.Text.InstalledFontCollection())
             {
-                foreach (var font in fonts.Families) family.Items.Add(font.Name);
+                foreach (var font in fonts.Families)
+                {
+                    using (font) installedFontNames.Add(font.Name);
+                }
             }
-            if (!family.Items.Contains(s.FontFamily)) family.Items.Add(s.FontFamily);
-            family.SelectedItem = s.FontFamily; family.SelectedIndexChanged += delegate { if (!updating && family.SelectedItem != null) { s.FontFamily = family.SelectedItem.ToString(); SyncFontStyle(style); Apply(false); } };
+            installedFontNames.Sort(StringComparer.CurrentCultureIgnoreCase);
+            var family = FontPicker(s.FontFamily, false);
+            family.SelectedIndexChanged += delegate { if (!updating && family.SelectedItem != null) { s.FontFamily = family.SelectedItem.ToString(); SyncFontStyle(style); Apply(false); } };
             AddSetting(display, "原文字体", family, "建议使用微软雅黑，兼容中文歌词。");
-            var translatedFamily = Theme.Combo(); translatedFamily.Items.Add("跟随原文字体");
-            foreach (var fontName in family.Items) translatedFamily.Items.Add(fontName);
-            if (s.TranslationFontFamily.Length > 0 && !translatedFamily.Items.Contains(s.TranslationFontFamily)) translatedFamily.Items.Add(s.TranslationFontFamily);
-            if (s.TranslationFontFamily.Length == 0) translatedFamily.SelectedIndex = 0; else translatedFamily.SelectedItem = s.TranslationFontFamily;
+            var translatedFamily = FontPicker(s.TranslationFontFamily, true);
             translatedFamily.SelectedIndexChanged += delegate
             {
                 if (!updating && translatedFamily.SelectedIndex >= 0) { s.TranslationFontFamily = translatedFamily.SelectedIndex == 0 ? "" : translatedFamily.SelectedItem.ToString(); SyncFontStyle(style); Apply(false); }
@@ -498,8 +525,8 @@ namespace MusicBar
             var earlier = Theme.Button("提前", false); earlier.Width = 68; earlier.Height = 30; earlier.Click += delegate { offset.Value = Math.Min(offset.Maximum, offset.Value + 0.2M); };
             var later = Theme.Button("延后", false); later.Width = 68; later.Height = 30; later.Click += delegate { offset.Value = Math.Max(offset.Minimum, offset.Value - 0.2M); };
             timing.Controls.Add(offset); timing.Controls.Add(earlier); timing.Controls.Add(later); AddSetting(behavior, "歌词时间偏移", timing, "落后歌声时点提前，每次 0.2 秒；不改变音乐播放。");
-            var click = Theme.Check("锁定位置（鼠标穿透）", s.ClickThrough); positionLock = click; click.CheckedChanged += delegate { if (!updating && s.ClickThrough != click.Checked) TogglePositionLock(); }; AddSetting(behavior, "歌词拖动", click, "取消锁定后，可按住歌词左右拖动。");
-            var pause = Theme.Check("暂停时隐藏歌词", s.HideWhenPaused); pause.CheckedChanged += delegate { if (!updating) { s.HideWhenPaused = pause.Checked; Apply(false); } }; AddSetting(behavior, "暂停播放", pause, "开启后暂停立即隐藏，继续播放时恢复；关闭则保留当前行。");
+            var click = Theme.Check("锁定位置（鼠标穿透）", s.ClickThrough); positionLock = click; click.CheckedChanged += delegate { if (!updating && s.ClickThrough != click.Checked) TogglePositionLock(); }; AddSetting(behavior, "歌词拖动", click, "取消锁定后，可按住歌词左右拖动。单击封面可打开播放卡片。");
+            var pause = Theme.Check("暂停时隐藏歌词和歌曲信息", s.HideWhenPaused); pause.CheckedChanged += delegate { if (!updating) { s.HideWhenPaused = pause.Checked; Apply(false); } }; AddSetting(behavior, "暂停播放", pause, "任务栏歌词和桌面的歌词、歌曲封面均随播放显示；关闭后可保留暂停时的内容。");
             appearanceFullscreenSwitch = Theme.Check("全屏时显示歌词", s.ShowWhenFullscreen); appearanceFullscreenSwitch.CheckedChanged += delegate { if (!updating) { s.ShowWhenFullscreen = appearanceFullscreenSwitch.Checked; Apply(false); } }; AddSetting(behavior, "全屏播放", appearanceFullscreenSwitch, "开启后全屏视频或游戏前台时仍显示歌词；关闭则沿用全屏自动隐藏。");
             var instrumental = Theme.Check("前奏、间奏和尾奏隐藏歌词", s.HideInstrumental); instrumental.CheckedChanged += delegate { if (!updating) { s.HideInstrumental = instrumental.Checked; Apply(false); } }; AddSetting(behavior, "伴奏片段", instrumental, "空行、间奏标记和制作信息自动隐藏；下一句开始时恢复。");
             var instrumentalHold = Theme.Number(3, 20, (decimal)s.InstrumentalHoldSeconds, 1); instrumentalHold.Increment = 0.5M;
@@ -507,7 +534,192 @@ namespace MusicBar
             var missing = Theme.Check("没有歌词时显示歌名", s.ShowSongWhenMissing); missing.CheckedChanged += delegate { if (!updating) { s.ShowSongWhenMissing = missing.Checked; Apply(false); } }; AddSetting(behavior, "无歌词", missing, "未连接播放器时不会显示虚构歌词。");
             page.Controls.Add(behavior);
             var preview = Theme.Button("开启 / 关闭任务栏预览", false); preview.Height = 40; preview.Click += delegate { positionPreview = false; s.PreviewEnabled = !s.PreviewEnabled; Apply(false); }; page.Controls.Add(preview);
+            var desktop = SettingsGrid("桌面歌词卡片");
+            desktopEnabled = Theme.Check("在桌面显示玻璃歌词卡片", s.DesktopCardEnabled);
+            var desktopAutoLock = Theme.Check("闲置", s.DesktopCardAutoLock);
+            desktopAutoLock.AccessibleName = "启用桌面卡片自动锁定";
+            desktopAutoLock.Margin = new Padding(0, 1, 8, 0);
+            var desktopLockSeconds = Theme.Number(AppSettings.MinimumDesktopCardAutoLockSeconds, AppSettings.MaximumDesktopCardAutoLockSeconds,
+                s.DesktopCardAutoLockSeconds, 0);
+            desktopLockSeconds.Width = 76;
+            desktopLockSeconds.AccessibleName = "自动锁定等待秒数";
+            desktopLockSeconds.Enabled = desktopAutoLock.Checked;
+            var lockUnit = Theme.Label("秒后锁定", 10, Theme.Text);
+            lockUnit.Size = new Size(76, 30);
+            var desktopLockOptions = new FlowLayoutPanel { Width = 260, Height = 34, WrapContents = false, BackColor = Color.Transparent };
+            desktopLockOptions.Controls.AddRange(new Control[] { desktopAutoLock, desktopLockSeconds, lockUnit });
+            var desktopTranslation = Theme.Check("在原文下方显示配套译文", s.DesktopCardTranslation);
+            var desktopTopMost = Theme.Check("始终在其他窗口上方显示（置顶）", s.DesktopCardTopMost);
+            EventHandler desktopChanged = delegate
+            {
+                if (updating) return;
+                s.DesktopCardEnabled = desktopEnabled.Checked;
+                s.DesktopCardAutoLock = desktopAutoLock.Checked;
+                s.DesktopCardAutoLockSeconds = (int)desktopLockSeconds.Value;
+                desktopLockSeconds.Enabled = desktopAutoLock.Checked;
+                s.DesktopCardTranslation = desktopTranslation.Checked;
+                s.DesktopCardTopMost = desktopTopMost.Checked;
+                controller.SettingsChanged(false);
+                desktopCard.ApplySettings();
+            };
+            desktopEnabled.CheckedChanged += desktopChanged;
+            desktopAutoLock.CheckedChanged += desktopChanged;
+            desktopLockSeconds.ValueChanged += desktopChanged;
+            desktopTranslation.CheckedChanged += desktopChanged;
+            desktopTopMost.CheckedChanged += desktopChanged;
+            AddSetting(desktop, "桌面显示", desktopEnabled, "独立于任务栏歌词，随白天、夜晚或自动主题切换。");
+            AddSetting(desktop, "自动锁定", desktopLockOptions, "没有移动或缩放时开始计时。单击封面展开，双击封面可提前锁定。");
+            AddSetting(desktop, "桌面译文", desktopTranslation, "有配套译文时随当前原文更新，锁定后也显示。");
+            AddSetting(desktop, "置顶", desktopTopMost, "关闭后，歌词卡片留在桌面上，其他窗口可以遮住它。");
+            AddDesktopAppearance(desktop);
+            page.Controls.Add(desktop);
         }
+
+        private ComboBox FontPicker(string selected, bool followOriginal)
+        {
+            var picker = Theme.Combo();
+            if (followOriginal) picker.Items.Add("跟随原文字体");
+            foreach (string family in installedFontNames) picker.Items.Add(family);
+            if (followOriginal && selected.Length == 0) picker.SelectedIndex = 0;
+            else
+            {
+                if (!picker.Items.Contains(selected)) picker.Items.Add(selected);
+                picker.SelectedItem = selected;
+            }
+            return picker;
+        }
+
+        private void AddDesktopAppearance(TableLayoutPanel desktop)
+        {
+            var settings = controller.Settings;
+            desktopAppearanceTimer.Tick += delegate { SaveDesktopAppearance(); };
+            AddSetting(desktop, "封面不透明度", OpacitySlider("封面不透明度", settings.DesktopCardCoverOpacity,
+                value => settings.DesktopCardCoverOpacity = value), "0% 隐藏封面，播放时仍可点击音符展开卡片。");
+            AddSetting(desktop, "歌词不透明度", OpacitySlider("歌词不透明度", settings.DesktopCardLyricOpacity,
+                value => settings.DesktopCardLyricOpacity = value), "同时调整原文、译文和描边的可见度。");
+
+            var originalFont = FontPicker(settings.DesktopCardFont, false);
+            originalFont.SelectedIndexChanged += delegate
+            {
+                if (updating || originalFont.SelectedItem == null) return;
+                settings.DesktopCardFont = originalFont.SelectedItem.ToString();
+                DesktopAppearanceChanged();
+            };
+            var translationFont = FontPicker(settings.DesktopCardTranslationFont, true);
+            translationFont.SelectedIndexChanged += delegate
+            {
+                if (updating || translationFont.SelectedIndex < 0) return;
+                settings.DesktopCardTranslationFont = translationFont.SelectedIndex == 0 ? "" : translationFont.SelectedItem.ToString();
+                DesktopAppearanceChanged();
+            };
+            AddSetting(desktop, "桌面原文字体", originalFont, "可选 Windows 已安装的字体。");
+            AddSetting(desktop, "桌面译文字体", translationFont, "可跟随原文，也可独立选择。");
+            var originalSize = Theme.Number(12, 48, settings.DesktopCardFontSize, 0);
+            var translationSize = Theme.Number(12, 48, settings.DesktopCardTranslationFontSize, 0);
+            originalSize.ValueChanged += delegate { if (!updating) { settings.DesktopCardFontSize = (int)originalSize.Value; DesktopAppearanceChanged(); } };
+            translationSize.ValueChanged += delegate { if (!updating) { settings.DesktopCardTranslationFontSize = (int)translationSize.Value; DesktopAppearanceChanged(); } };
+            AddSetting(desktop, "桌面原文字号", originalSize, "随卡片尺寸调整，空间不足时自动缩小。");
+            AddSetting(desktop, "桌面译文字号", translationSize, "与原文字号分别设置。");
+
+            var palette = Theme.Button("打开配色库", false);
+            palette.Width = 124;
+            var automatic = Theme.Button("跟随日夜主题", false);
+            automatic.Width = 124;
+            var palettes = new FlowLayoutPanel { Width = 270, Height = 40, WrapContents = false };
+            palettes.Controls.AddRange(new Control[] { palette, automatic });
+            var colors = new FlowLayoutPanel { Width = 270, Height = 40, WrapContents = false };
+            var originalColor = ColorButton("原文颜色", () => settings.DesktopCardInk(false, Theme.IsDaylight),
+                value => settings.DesktopCardLyricColor = value, DesktopAppearanceChanged);
+            var translationColor = ColorButton("译文颜色", () => settings.DesktopCardInk(true, Theme.IsDaylight),
+                value => settings.DesktopCardTranslationColor = value, DesktopAppearanceChanged);
+            colors.Controls.AddRange(new Control[] { originalColor, translationColor });
+            palette.Click += delegate
+            {
+                using (var dialog = new Form { Text = "桌面歌词配色库", StartPosition = FormStartPosition.CenterParent,
+                    ShowInTaskbar = false, MinimizeBox = false, ClientSize = new Size(610, 520), MinimumSize = new Size(495, 300),
+                    BackColor = Theme.Surface, AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi })
+                {
+                    var swatches = new List<LyricPaletteButton>();
+                    var tiles = CreatePaletteTiles(swatches, choice =>
+                    {
+                        settings.DesktopCardLyricColor = choice.Start;
+                        settings.DesktopCardTranslationColor = choice.TranslationStart;
+                        dialog.DialogResult = DialogResult.OK;
+                    });
+                    foreach (var swatch in swatches) swatch.Selected =
+                        string.Equals(swatch.Palette.Start, settings.DesktopCardLyricColor, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(swatch.Palette.TranslationStart, settings.DesktopCardTranslationColor, StringComparison.OrdinalIgnoreCase);
+                    var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(8) };
+                    tiles.Dock = DockStyle.Top;
+                    scroll.Controls.Add(tiles);
+                    dialog.Controls.Add(scroll);
+                    dialog.HandleCreated += delegate { Theme.ApplyWindowFrame(dialog.Handle); };
+                    Theme.BindWindow(dialog);
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                    {
+                        SetColorSample(originalColor, settings.DesktopCardInk(false, Theme.IsDaylight));
+                        SetColorSample(translationColor, settings.DesktopCardInk(true, Theme.IsDaylight));
+                        DesktopAppearanceChanged();
+                    }
+                }
+            };
+            automatic.Click += delegate
+            {
+                settings.DesktopCardLyricColor = settings.DesktopCardTranslationColor = "";
+                SetColorSample(originalColor, settings.DesktopCardInk(false, Theme.IsDaylight));
+                SetColorSample(translationColor, settings.DesktopCardInk(true, Theme.IsDaylight));
+                DesktopAppearanceChanged();
+            };
+            AddSetting(desktop, "桌面配色库", palettes, "应用一套原文和译文配色，或恢复白天、夜晚自动配色。");
+            AddSetting(desktop, "桌面自定义颜色", colors, "可分别从色板选色或输入色值。");
+        }
+
+        private Control OpacitySlider(string name, int initial, Action<int> change)
+        {
+            var row = new Panel { Width = 270, Height = 36, BackColor = Color.Transparent };
+            var slider = new TrackBar { Width = 210, Height = 36, AutoSize = false, Minimum = 0, Maximum = 100,
+                SmallChange = 1, LargeChange = 10, TickStyle = TickStyle.None, BackColor = Theme.Surface, Value = initial,
+                AccessibleName = name };
+            var percent = Theme.Label(initial + "%", 9, Theme.Muted);
+            percent.SetBounds(215, 0, 50, 36);
+            slider.ValueChanged += delegate
+            {
+                percent.Text = slider.Value + "%";
+                if (!updating) { change(slider.Value); DesktopAppearanceChanged(); }
+            };
+            row.Controls.AddRange(new Control[] { slider, percent });
+            return row;
+        }
+
+        private void DesktopAppearanceChanged()
+        {
+            desktopAppearanceTimer.Stop();
+            desktopAppearanceTimer.Start();
+        }
+
+        private void SaveDesktopAppearance()
+        {
+            desktopAppearanceTimer.Stop();
+            controller.Store.Save(controller.Settings);
+        }
+
+        private static TableLayoutPanel CreatePaletteTiles(List<LyricPaletteButton> buttons, Action<LyricPalette> select)
+        {
+            int rows = (LyricPalette.All.Length + 3) / 4;
+            var tiles = new TableLayoutPanel { Height = rows * 63, ColumnCount = 4, RowCount = rows, BackColor = Theme.Surface };
+            for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            for (int i = 0; i < rows; i++) tiles.RowStyles.Add(new RowStyle(SizeType.Absolute, 63));
+            for (int i = 0; i < LyricPalette.All.Length; i++)
+            {
+                var choice = LyricPalette.All[i];
+                var button = new LyricPaletteButton(choice) { Dock = DockStyle.Fill, Margin = new Padding(4) };
+                button.Click += delegate { select(choice); };
+                buttons.Add(button);
+                tiles.Controls.Add(button, i % 4, i / 4);
+            }
+            return tiles;
+        }
+
         private Panel BuildPaletteLibrary()
         {
             int rows = (LyricPalette.All.Length + 3) / 4;
@@ -520,16 +732,9 @@ namespace MusicBar
             solidPaletteButton.Click += delegate { controller.Settings.ColorMode = "solid"; Apply(false); };
             gradientPaletteButton.Click += delegate { controller.Settings.ColorMode = "gradient"; Apply(false); };
             card.Controls.Add(solidPaletteButton); card.Controls.Add(gradientPaletteButton);
-            var tiles = new TableLayoutPanel { Bounds = new Rectangle(14, 74, 714, tileHeight), ColumnCount = 4, RowCount = rows, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-            for (int i = 0; i < rows; i++) tiles.RowStyles.Add(new RowStyle(SizeType.Absolute, 63));
-            for (int i = 0; i < LyricPalette.All.Length; i++)
-            {
-                var choice = LyricPalette.All[i];
-                var button = new LyricPaletteButton(choice) { Dock = DockStyle.Fill, Margin = new Padding(4) };
-                button.Click += delegate { choice.Apply(controller.Settings); Apply(false); };
-                paletteButtons.Add(button); tiles.Controls.Add(button, i % 4, i / 4);
-            }
+            var tiles = CreatePaletteTiles(paletteButtons, choice => { choice.Apply(controller.Settings); Apply(false); });
+            tiles.Bounds = new Rectangle(14, 74, 714, tileHeight);
+            tiles.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             var more = Theme.Button("展开全部配色", false); more.Height = 32;
             more.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             more.SetBounds(18, 0, 706, 32); more.AccessibleName = "展开或收起配色库";
@@ -620,7 +825,7 @@ namespace MusicBar
             grid.Controls.Add(label, 0, row); grid.Controls.Add(input, 1, row); grid.Controls.Add(explanation, 2, row);
         }
         private static string ColorCode(Color color) { return "#" + color.R.ToString("X2") + color.G.ToString("X2") + color.B.ToString("X2"); }
-        private Button ColorButton(string label, Func<Color> read, Action<string> write)
+        private Button ColorButton(string label, Func<Color> read, Action<string> write, Action changed = null)
         {
             var button = Theme.Button(label, false); button.Width = 124; SetColorSample(button, read());
             colorSampleRefreshers.Add(delegate { SetColorSample(button, read()); });
@@ -632,7 +837,9 @@ namespace MusicBar
                         string color = ColorCode(dialog.SelectedColor);
                         write(color); controller.Settings.RecentColors.RemoveAll(delegate(string value) { return string.Equals(color, value, StringComparison.OrdinalIgnoreCase); });
                         controller.Settings.RecentColors.Insert(0, color);
-                        SetColorSample(button, dialog.SelectedColor); Apply(false);
+                        SetColorSample(button, dialog.SelectedColor);
+                        if (changed == null) Apply(false);
+                        else changed();
                     }
             };
             return button;
@@ -1146,17 +1353,18 @@ namespace MusicBar
             if (IsDisposed) return;
             var snapshot = controller.Snapshot;
             var s = controller.Settings;
+            if (positionPreview && s.OverlayEnabled && controller.ShowPlaybackContent && !string.IsNullOrWhiteSpace(controller.Current))
+            {
+                positionPreview = false; s.PreviewEnabled = false; controller.Store.Save(s);
+            }
+            UpdateOverlay();
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
             if (appearanceFullscreenSwitch != null && appearanceFullscreenSwitch.Checked != s.ShowWhenFullscreen)
             {
                 bool previousUpdating = updating;
                 updating = true;
-                if (appearanceFullscreenSwitch != null) appearanceFullscreenSwitch.Checked = s.ShowWhenFullscreen;
+                appearanceFullscreenSwitch.Checked = s.ShowWhenFullscreen;
                 updating = previousUpdating;
-            }
-            if (positionPreview && s.OverlayEnabled && !string.IsNullOrWhiteSpace(controller.Current) &&
-                (!s.HideWhenPaused || (controller.ManualMode ? controller.ManualPlaying : snapshot.IsPlaying)))
-            {
-                positionPreview = false; s.PreviewEnabled = false; controller.Store.Save(s);
             }
             headerStatus.Text = s.PreviewEnabled ? "●  正在预览任务栏效果" : snapshot.HasTrack ? "●  " + MusicSnapshot.PlayerName(snapshot.Player) + (snapshot.IsPlaying ? " · 播放中" : " · 已暂停") : "○  播放器待连接";
             headerStatus.ForeColor = snapshot.HasTrack || s.PreviewEnabled ? Theme.Accent : Theme.Muted;
@@ -1217,7 +1425,6 @@ namespace MusicBar
             usePlayerButton.Enabled = snapshot.HasTimeline;
             manualStatus.Text = controller.ManualMode ? "正在使用手动时间轴。切歌后会恢复自动接入，需随音乐手动校准。" : snapshot.HasTimeline ? "当前已读取播放器进度，一般无需手动同步。" : "播放器未提供时间轴时，导入或选择歌词后按歌曲位置开始计时。";
             positionLabel.Text = (controller.ManualMode ? "手动 " : "") + Clock(position);
-            UpdateOverlay();
             footerStatus.Text = !string.IsNullOrEmpty(controller.Store.LastError) ? controller.Store.LastError : "设置自动保存  ·  " + (s.OverlayEnabled ? overlay.LayoutStatus : "任务栏歌词已关闭") + (s.PreviewEnabled ? "  ·  预览包含示例歌词" : "");
         }
         private static string Clock(double seconds)
@@ -1276,12 +1483,15 @@ namespace MusicBar
             string lineKey = controller.Settings.PreviewEnabled ? "preview" : controller.CurrentLineIndex < 0 || controller.IsSongInfo ? "" : controller.Snapshot.PlaybackKey + "|" + controller.CurrentLineIndex;
             overlay.SetLineTiming(lineKey, controller.RemainingLineSeconds > 0 ? controller.RemainingLineSeconds : double.NaN,
                 controller.Settings.PreviewEnabled || (controller.ManualMode ? controller.ManualPlaying : controller.Snapshot.IsPlaying));
-            overlay.SetLyrics(controller.Current, controller.Next, controller.CurrentTranslation, controller.ShouldDisplay);
+            overlay.SetLyrics(controller.Current, controller.Next, controller.Settings.ShowTranslation ? controller.CurrentTranslation : "", controller.ShouldDisplay);
             PlaybackFrameChanged(this, EventArgs.Empty);
         }
         private void PlaybackFrameChanged(object sender, EventArgs args)
         {
-            if (!IsDisposed) overlay.SetKaraokeProgress(controller.OriginalLineProgress, controller.TranslationLineProgress);
+            if (IsDisposed) return;
+            overlay.SetSongCover(controller.Settings.OverlayEnabled && controller.ShowPlayerTrack && !controller.ManualMode,
+                desktopCard.CurrentArtwork);
+            overlay.SetKaraokeProgress(controller.OriginalLineProgress, controller.TranslationLineProgress);
         }
         private void UpdatePreview()
         {
@@ -1426,9 +1636,9 @@ namespace MusicBar
             pendingTrayStartup = false;
             RefreshTheme(DateTime.Now);
             ApplyApplicationIconVisibility();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (!Visible) Show();
             ShowInstalledUpdate();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (!IsHandleCreated) return;
             IntPtr target = Handle;
             if (!IsWindowEnabled(target))
@@ -1458,6 +1668,10 @@ namespace MusicBar
                 updateTimer.Stop(); updateTimer.Dispose(); updateLifetime.Cancel(); updateService.Dispose();
                 controller.Changed -= ControllerChanged;
                 controller.PlaybackFrame -= PlaybackFrameChanged;
+                if (desktopAppearanceTimer.Enabled) SaveDesktopAppearance();
+                desktopAppearanceTimer.Dispose();
+                if (taskbarPopup != null) taskbarPopup.Dispose();
+                desktopCard.Dispose();
                 appHotkey.Dispose();
                 neteaseStartTimer.Stop(); neteaseStartTimer.Dispose();
                 if (searchRequest != null) { searchRequest.Cancel(); searchRequest.Dispose(); }

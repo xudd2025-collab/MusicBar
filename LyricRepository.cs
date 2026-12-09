@@ -113,6 +113,49 @@ namespace MusicBar
             return unique;
         }
 
+        internal async Task<string> FindDesktopArtworkUrlAsync(MusicSnapshot track, CancellationToken token)
+        {
+            if (track.Player == MusicPlayer.NetEase && MusicSnapshot.ValidNetEaseTrackId(track.PlatformTrackId))
+            {
+                var details = await GetJsonAsync(track.Player, "https://music.163.com/api/song/detail/?ids=%5B" +
+                    track.PlatformTrackId + "%5D", token).ConfigureAwait(false);
+                RequireCode(details, 200, track.Player);
+                var exact = ParseNetEaseSongs(details).Find(song => song.Id == track.PlatformTrackId);
+                return exact == null ? "" : exact.ArtworkUrl;
+            }
+            if ((track.Player != MusicPlayer.QQMusic && track.Player != MusicPlayer.NetEase) ||
+                (track.Player == MusicPlayer.QQMusic && track.DurationSeconds <= 0) || string.IsNullOrWhiteSpace(track.Artist)) return "";
+            string query = (track.Title + " " + track.Artist).Trim();
+            if (query.Length > 200) return "";
+            LyricSearchResult match = null;
+            try
+            {
+                var results = await SearchAsync(track.Player, query, token).ConfigureAwait(false);
+                if (track.Player == MusicPlayer.NetEase && track.DurationSeconds <= 0)
+                {
+                    // SMTC can have a title and artist but no duration. Accept
+                    // an exact metadata match only when it resolves to one cover.
+                    string cover = "";
+                    foreach (var song in results)
+                    {
+                        if (!string.Equals(BodianReader.MetadataKey(track.Title), BodianReader.MetadataKey(song.Title), StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(BodianReader.ArtistKey(track.Artist), BodianReader.ArtistKey(song.Artist), StringComparison.OrdinalIgnoreCase) ||
+                            !string.IsNullOrWhiteSpace(track.Album) && !string.Equals(BodianReader.MetadataKey(track.Album),
+                                BodianReader.MetadataKey(song.Album), StringComparison.OrdinalIgnoreCase) || song.ArtworkUrl.Length == 0) continue;
+                        if (cover.Length != 0 && cover != song.ArtworkUrl) return "";
+                        cover = song.ArtworkUrl;
+                    }
+                    return cover;
+                }
+                match = track.Player == MusicPlayer.QQMusic && string.IsNullOrWhiteSpace(track.Album)
+                    ? SelectQQMatchWithoutAlbum(track, results) : SelectAutomaticMatch(track, results, true);
+            }
+            catch (InvalidOperationException) { if (track.Player != MusicPlayer.QQMusic) throw; }
+            if (track.Player == MusicPlayer.QQMusic && (match == null || match.ArtworkUrl.Length == 0))
+                match = await FindQQCatalogRecordingAsync(track, token).ConfigureAwait(false);
+            return match == null ? "" : match.ArtworkUrl;
+        }
+
         private async Task<List<LyricSearchResult>> SearchQQAsync(string query, CancellationToken token)
         {
             DiagnosticsLog.Write("QQ搜索", "开始桌面搜索 歌名=" + query);
@@ -252,11 +295,8 @@ namespace MusicBar
                 translatedWordTiming = StringValue(Child(root, "ytlrc"), "lyric");
             }
             token.ThrowIfCancellationRequested();
-            LyricDocument document = CreateDocument(lrc, translation, source);
-            document.WordTiming = wordTiming; document.TranslationWordTiming = translatedWordTiming;
-            document.WordTimingChecked = document.WordTimingChecked || song.Player == MusicPlayer.NetEase;
-            LrcParser.ApplyWordTiming(document, wordTiming, false);
-            LrcParser.ApplyWordTiming(document, translatedWordTiming, true);
+            LyricDocument document = CreateDocument(lrc, translation, source, wordTiming, translatedWordTiming);
+            document.WordTimingChecked = song.Player == MusicPlayer.NetEase;
             if (translationError.Length > 0) document.TranslationStatus = translationError;
             if (!HasUsefulLyrics(document) && source == MusicSnapshot.PlayerName(song.Player))
                 document.Source += " · 平台暂未提供歌词";
@@ -378,29 +418,16 @@ namespace MusicBar
         {
             string words = DecodeQQWordLyrics(StringValue(body, "lyric"));
             string translation = original.Translation ?? "", translationError = "";
-            if (!original.HasTranslation)
+            if (!original.HasTranslation || string.IsNullOrWhiteSpace(translation))
             {
                 try { translation = DecodeQQ(StringValue(body, "trans")); }
                 catch (InvalidOperationException) { translationError = "译文编码暂时无法读取，原文可正常显示"; }
             }
-            var prepared = CreateDocument(rawLrc, translation, original.Source);
-            if (!prepared.HasTimedLyrics)
-            {
-                var timed = LrcParser.ParseWordTiming(words);
-                if (timed.HasTimedLyrics)
-                {
-                    timed.Source = original.Source; timed.Translation = translation;
-                    prepared = timed;
-                }
-            }
-            prepared.WordTiming = words; prepared.WordTimingChecked = true;
-            prepared.TranslationWordTiming = translation;
-            prepared.TranslationSource = original.HasTranslation ? original.TranslationSource :
-                string.IsNullOrWhiteSpace(translation) ? "" : "QQ 音乐 · 平台译文";
-            LrcParser.EnsureTranslation(prepared);
-            LrcParser.ApplyWordTiming(prepared, words, false);
-            LrcParser.ApplyWordTiming(prepared, translation, true);
-            if (translationError.Length > 0) prepared.TranslationStatus = translationError;
+            var prepared = CreateDocument(rawLrc, translation, original.Source, words, translation, true);
+            prepared.WordTimingChecked = true;
+            if (prepared.HasTranslation)
+                prepared.TranslationSource = original.HasTranslation ? original.TranslationSource : "QQ 音乐 · 平台译文";
+            if (translationError.Length > 0 && !prepared.HasTranslation) prepared.TranslationStatus = translationError;
             return prepared;
         }
 
@@ -467,16 +494,10 @@ namespace MusicBar
                         if (native.Failure != null) throw native.Failure;
                         LyricDocument prepared = PrepareQQWordDocument(native.Body, rawLrc, document);
                         linked.Token.ThrowIfCancellationRequested();
-                        // Prepare an independent mapping even when the target
-                        // already contains correctly sized blank translation rows.
-                        // The controller observes the raw field, so publish it last.
-                        document.TranslationLines = prepared.TranslationLines;
-                        document.TranslationSource = prepared.TranslationSource;
-                        document.TranslationStatus = prepared.TranslationStatus;
-                        document.WordTiming = prepared.WordTiming; document.TranslationWordTiming = prepared.TranslationWordTiming; document.WordTimingChecked = true;
-                        for (int i = 0; i < document.Lines.Count && i < prepared.Lines.Count; i++)
-                        { document.Lines[i].EndSeconds = prepared.Lines[i].EndSeconds; document.Lines[i].Words = prepared.Lines[i].Words; }
-                        Volatile.Write(ref document.Translation, prepared.Translation);
+                        if (!prepared.HasTimedLyrics || document.HasTranslation && !prepared.HasTranslation) return;
+                        // Native lyrics can remove packed caption rows from the
+                        // timeline. Publish the paired rows and words together.
+                        document.CompletedDocument = prepared;
                         TryWriteCache(song, rawLrc, prepared, true, generation);
                     }
                     catch (OperationCanceledException)
@@ -721,10 +742,8 @@ namespace MusicBar
             foreach (string query in queries)
             {
                 DiagnosticsLog.Write("QQ目录发现", "搜索歌名=" + query + " 歌手=" + observed.Artist + " 目标专辑=" + observed.Album);
-                var suggestions = await GetJsonAsync(MusicPlayer.QQMusic,
-                    "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" + Uri.EscapeDataString(query), token).ConfigureAwait(false);
-                RequireCode(suggestions, 0, MusicPlayer.QQMusic);
-                foreach (var hint in Children(Child(Child(suggestions, "data"), "song"), "itemlist"))
+                var suggestions = await GetQQSuggestionsAsync(query, token).ConfigureAwait(false);
+                foreach (var hint in Children(Child(suggestions, "song"), "itemlist"))
                 {
                     if (Normalize(QQCatalogDiscoveryTitle(StringValue(hint, "name"))) != Normalize(title) ||
                         !QQCatalogArtistMatches(observed.Artist, StringValue(hint, "singer"))) continue;
@@ -764,17 +783,38 @@ namespace MusicBar
             // hint for another version must not prevent checking its track list.
             if (hintIds.Count <= 3 && exact != null) return exact;
             var albumIds = new HashSet<string>(StringComparer.Ordinal);
+            // Soundtracks and compilations may be filed under a different artist.
+            // Locate those albums directly, then verify every track against playback metadata.
+            try
+            {
+                var suggestions = await GetQQSuggestionsAsync(observed.Album, token).ConfigureAwait(false);
+                foreach (var album in Children(Child(suggestions, "album"), "itemlist"))
+                {
+                    var identity = new LyricSearchResult { Album = StringValue(album, "name") };
+                    string albumMid = StringValue(album, "mid");
+                    if (DisplayAlbumMatches(observed.Album, identity, true) && Regex.IsMatch(albumMid, @"\A[A-Za-z0-9]{1,64}\z")) albumIds.Add(albumMid);
+                }
+            }
+            catch (InvalidOperationException error) { DiagnosticsLog.Write("QQ专辑发现失败", error.Message); }
             foreach (string singerMid in singerIds)
             {
-                var albums = await GetQQCatalogAsync("music.musichallAlbum.AlbumListServer", "GetAlbumList",
-                    new Dictionary<string, object> { { "singerMid", singerMid }, { "order", 1 }, { "begin", 0 }, { "num", 100 }, { "songNum", 0 } }, token).ConfigureAwait(false);
-                foreach (var album in Children(albums, "albumList"))
+                try
                 {
-                    var identity = new LyricSearchResult { Album = StringValue(album, "albumName") };
-                    string alias = StringValue(album, "albumTranName");
-                    if (alias.Length > 0) identity.AlbumAliases.Add(alias);
-                    string albumMid = StringValue(album, "albumMid");
-                    if (DisplayAlbumMatches(observed.Album, identity, true) && Regex.IsMatch(albumMid, @"\A[A-Za-z0-9]{1,64}\z")) albumIds.Add(albumMid);
+                    var albums = await GetQQCatalogAsync("music.musichallAlbum.AlbumListServer", "GetAlbumList",
+                        new Dictionary<string, object> { { "singerMid", singerMid }, { "order", 1 }, { "begin", 0 }, { "num", 100 }, { "songNum", 0 } }, token).ConfigureAwait(false);
+                    foreach (var album in Children(albums, "albumList"))
+                    {
+                        var identity = new LyricSearchResult { Album = StringValue(album, "albumName") };
+                        string alias = StringValue(album, "albumTranName");
+                        if (alias.Length > 0) identity.AlbumAliases.Add(alias);
+                        string albumMid = StringValue(album, "albumMid");
+                        if (DisplayAlbumMatches(observed.Album, identity, true) && Regex.IsMatch(albumMid, @"\A[A-Za-z0-9]{1,64}\z")) albumIds.Add(albumMid);
+                    }
+                }
+                catch (InvalidOperationException error)
+                {
+                    if (albumIds.Count == 0) throw;
+                    DiagnosticsLog.Write("QQ艺人专辑查询失败", error.Message);
                 }
             }
             // Too many matching editions cannot be resolved by taking the first.
@@ -801,6 +841,14 @@ namespace MusicBar
                 " 曲目候选=" + candidates.Count + " 选中=" + (selected != null) +
                 (selected == null ? "" : " 版本=" + selected.Title + " 专辑=" + selected.Album));
             return selected;
+        }
+
+        private async Task<IDictionary<string, object>> GetQQSuggestionsAsync(string query, CancellationToken token)
+        {
+            var root = await GetJsonAsync(MusicPlayer.QQMusic,
+                "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" + Uri.EscapeDataString(query), token).ConfigureAwait(false);
+            RequireCode(root, 0, MusicPlayer.QQMusic);
+            return Child(root, "data");
         }
 
         private static bool QQCatalogArtistMatches(string observed, string candidate)
@@ -1088,6 +1136,8 @@ namespace MusicBar
                 if (albumTitle.Length == 0) albumTitle = StringValue(album, "name");
                 if (albumTitle.Length == 0) albumTitle = StringValue(item, "albumname");
                 List<string> albumAliases = ReadDisplayAliases(album);
+                string albumMid = StringValue(album, "mid");
+                if (albumMid.Length == 0) albumMid = StringValue(item, "albummid");
                 string albumName = Clean(StringValue(album, "name"));
                 // Search and native details can expose the same album as
                 // GUILTY or GUILTY (原罪). Its own name is explicit alias
@@ -1099,6 +1149,8 @@ namespace MusicBar
                 {
                     Player = MusicPlayer.QQMusic, Id = id, Title = Clean(title),
                     Artist = JoinArtists(item, "singer"), Album = Clean(albumTitle),
+                    ArtworkUrl = Regex.IsMatch(albumMid, @"\A[A-Za-z0-9]{1,64}\z")
+                        ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "",
                     TitleAliases = ReadDisplayAliases(item), AlbumAliases = albumAliases,
                     DurationSeconds = Math.Max(0, Number(item, "interval", 0))
                 });
@@ -1119,6 +1171,7 @@ namespace MusicBar
                 {
                     Player = MusicPlayer.NetEase, Id = StringValue(item, "id"), Title = Clean(StringValue(item, "name")),
                     Artist = artist, Album = Clean(StringValue(album, "name")),
+                    ArtworkUrl = StringValue(album, "picUrl"),
                     TitleAliases = ReadDisplayAliases(item), AlbumAliases = ReadDisplayAliases(album),
                     DurationSeconds = Math.Max(0, Number(item, "duration", Number(item, "dt", 0)) / 1000.0)
                 });
@@ -1361,13 +1414,22 @@ namespace MusicBar
             else throw new ArgumentException("请选择 QQ 音乐或网易云音乐。", "song");
         }
 
-        private static LyricDocument CreateDocument(string lrc, string translation, string source)
+        private static LyricDocument CreateDocument(string lrc, string translation, string source,
+            string wordTiming = "", string translatedWordTiming = "", bool useWordTimeline = false)
         {
             LyricDocument document = LrcParser.Parse(lrc);
+            if (useWordTimeline && !document.HasTimedLyrics && !string.IsNullOrWhiteSpace(wordTiming))
+            {
+                LyricDocument timed = LrcParser.ParseWordTiming(wordTiming);
+                if (timed.HasTimedLyrics) document = timed;
+            }
             document.Source = source;
             // Keep translated LRC timestamps so the caller can sync a second language.
             document.Translation = translation ?? "";
+            document.WordTiming = wordTiming;
+            document.TranslationWordTiming = translatedWordTiming;
             if (!string.IsNullOrWhiteSpace(translation)) document.TranslationSource = source;
+            if (!string.IsNullOrWhiteSpace(wordTiming)) LrcParser.ApplyWordTiming(document, wordTiming, false);
             LrcParser.EnsureTranslation(document);
             return document;
         }
@@ -1614,29 +1676,18 @@ namespace MusicBar
                     root.GetAttribute("player") != song.Player.ToString() || root.GetAttribute("id") != song.Id) return null;
                 XmlNode lrc = root.SelectSingleNode("lrc"), translation = root.SelectSingleNode("translation");
                 rawLrc = lrc == null ? "" : lrc.InnerText;
-                LyricDocument document = CreateDocument(lrc == null ? "" : lrc.InnerText,
-                    translation == null ? "" : translation.InnerText, MusicSnapshot.PlayerName(song.Player) + " · 缓存");
                 XmlNode wordTiming = root.SelectSingleNode("wordTiming"), translatedWords = root.SelectSingleNode("translationWordTiming");
-                document.WordTiming = wordTiming == null ? "" : wordTiming.InnerText;
-                document.TranslationWordTiming = translatedWords == null ? "" : translatedWords.InnerText;
+                LyricDocument document = CreateDocument(rawLrc, translation == null ? "" : translation.InnerText,
+                    MusicSnapshot.PlayerName(song.Player) + " · 缓存", wordTiming == null ? "" : wordTiming.InnerText,
+                    translatedWords == null ? "" : translatedWords.InnerText, song.Player == MusicPlayer.QQMusic);
                 XmlNode wordsChecked = root.SelectSingleNode("wordTimingChecked");
                 document.WordTimingChecked = wordsChecked != null && wordsChecked.InnerText == "true";
-                if (song.Player == MusicPlayer.QQMusic && !document.HasTimedLyrics && !string.IsNullOrWhiteSpace(document.WordTiming))
-                {
-                    LyricDocument timed = LrcParser.ParseWordTiming(document.WordTiming);
-                    if (timed.HasTimedLyrics)
-                    {
-                        timed.Source = document.Source; timed.WordTiming = document.WordTiming;
-                        timed.WordTimingChecked = document.WordTimingChecked; timed.Translation = document.Translation;
-                        timed.TranslationWordTiming = document.TranslationWordTiming;
-                        document = timed;
-                    }
-                }
-                LrcParser.ApplyWordTiming(document, document.WordTiming, false);
                 XmlNode translationSource = root.SelectSingleNode("translationSource");
-                if (translationSource != null) document.TranslationSource = translationSource.InnerText;
+                if (translationSource != null && !string.IsNullOrWhiteSpace(translationSource.InnerText))
+                    document.TranslationSource = translationSource.InnerText;
                 XmlNodeList mapping = root.SelectNodes("translationAligned/line");
-                if (mapping.Count == document.Lines.Count && mapping.Count > 0 && !string.IsNullOrWhiteSpace(document.Translation))
+                if (!document.HasEmbeddedTranslation && mapping.Count == document.Lines.Count && mapping.Count > 0 &&
+                    !string.IsNullOrWhiteSpace(document.Translation))
                 {
                     List<LyricLine> lines = new List<LyricLine>();
                     for (int i = 0; i < mapping.Count; i++)
