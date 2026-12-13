@@ -13,9 +13,10 @@ namespace MusicBar
         private readonly LyricController controller;
         private readonly bool taskbarPopup;
         private AppSettings Settings { get { return controller.Settings; } }
+        private bool ShowSong { get { return taskbarPopup ? controller.ShowTaskbarPlayerTrack : controller.ShowPlayerTrack; } }
         private readonly Timer lockTimer = new Timer();
-        private readonly Timer animationTimer = new Timer { Interval = 20 };
-        private readonly Timer resizeTimer = new Timer { Interval = 32 };
+        private readonly Timer animationTimer = new Timer { Interval = 16 };
+        private readonly Timer interactionTimer = new Timer { Interval = 16 };
         private readonly Stopwatch frameClock = Stopwatch.StartNew();
         private readonly Stopwatch idleClock = new Stopwatch();
         private Rectangle cardBounds, dragBounds, dragWorkArea;
@@ -24,7 +25,7 @@ namespace MusicBar
         private double seekFraction;
         private string seekingTrack;
         private long seekPreviewUntil, transportReleasedAt;
-        private const int TransportReleaseMilliseconds = 160;
+        private const int TransportReleaseMilliseconds = 145;
         private const int LockAnimationMilliseconds = 220, HoverAnimationMilliseconds = 140;
         private const int PopupWidth = 326, PopupHeight = 120;
         private long lockAnimationStartedAt, hoverStartedAt, coverOpenedAt = -SystemInformation.DoubleClickTime;
@@ -33,23 +34,25 @@ namespace MusicBar
         private bool lockAnimating, animateCoverClick, coverHovered, coverPressed;
         private bool closeHovered, closePressed;
         private Rectangle coverHit, backdropCover;
-        private DesktopMediaCommand pressedTransport, animatedTransport;
+        private DesktopMediaCommand pressedTransport, animatedTransport, hoveredPlayback;
+        private DesktopMediaCommand previousAnimatedTransport, previousHoveredPlayback, previousPlayButton, requestedPlayback;
+        private long requestedPlaybackUntil;
         private float previousTransportMotion;
-        private bool previousSeeking;
+        private bool previousSeeking, previousPlaybackPending;
         private Corner dragCorner;
-        private bool locked, dragging, positionDirty, autoLock, readingMedia, sending;
+        private bool locked, dragging, positionDirty, autoLock, readingCommands, readingArtwork, sending;
         private bool readingFavorite;
         private DesktopFavoriteState favoriteState;
         private int lockDelayMilliseconds = AppSettings.DefaultDesktopCardAutoLockSeconds * 1000;
         private int visibilityRevision;
-        private long nextFrame, nextMedia, nextArtwork, nextCoverCheck, nextFavoriteCheck;
+        private long nextFrame, nextCommands, nextArtwork, nextCoverCheck, nextFavoriteCheck;
         private bool compactCoverObscured;
         private string trackKey = "", artworkUrl = "";
         private Bitmap artwork;
         private Color artworkTint;
         private DesktopMediaCommand commands;
         private Bitmap surface, backdrop, backdropArtwork;
-        private bool backdropLight, backdropShowsSong, needsPresent = true, previousPlaying, previousTimeline, previousShowSong;
+        private bool backdropLight, backdropShowsSong, needsPresent = true, previousTimeline, previousShowSong;
         private float backdropOpenness, backdropCoverPulse;
         private int backdropOpacity, previousOriginalX, previousTranslationX, previousProgress, previousSeconds, previousDuration;
         private string previousTitle, previousArtist;
@@ -78,6 +81,8 @@ namespace MusicBar
             SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
             lockTimer.Tick += delegate
             {
+                if (Capture || taskbarPopup && Settings.HideWhenPaused && !controller.Snapshot.IsPlaying && ShowSong)
+                    idleClock.Restart();
                 long remaining = lockDelayMilliseconds - idleClock.ElapsedMilliseconds;
                 if (remaining <= 0) SetLocked(true, false);
                 else lockTimer.Interval = (int)remaining;
@@ -97,11 +102,13 @@ namespace MusicBar
                             return;
                         }
                     }
-                    if (HoverAmount(elapsed) == (coverHovered ? 1f : 0f)) animationTimer.Stop();
+                    if (HoverAmount(elapsed) == (coverHovered ? 1f : 0f) &&
+                        (pressedTransport != DesktopMediaCommand.None || TransportMotion(elapsed) == 0))
+                        animationTimer.Stop();
                 }
                 Render(false);
             };
-            resizeTimer.Tick += delegate { resizeTimer.Stop(); Render(false); };
+            interactionTimer.Tick += delegate { interactionTimer.Stop(); Render(false); };
             controller.PlaybackFrame += OnPlaybackFrame;
         }
 
@@ -130,7 +137,7 @@ namespace MusicBar
             if (trackKey != key) ResetTrack(key);
             if (artwork != null) return;
             SetArtwork(new Bitmap(image));
-            if (Visible && !resizeTimer.Enabled) Render(false);
+            if (Visible && !interactionTimer.Enabled) Render(false);
         }
 
         internal void ToggleTaskbarPopup(Rectangle anchor, Bitmap albumCover)
@@ -140,7 +147,7 @@ namespace MusicBar
                 if (!locked) SetLocked(true, true);
                 return;
             }
-            if (!controller.ShowPlayerTrack) return;
+            if (!ShowSong) return;
             var work = Screen.FromRectangle(anchor).WorkingArea;
             var size = new Size(Math.Min(work.Width, PopupWidth), Math.Min(work.Height, PopupHeight));
             var layout = new CardLayout(size, 0, 0, true);
@@ -227,9 +234,9 @@ namespace MusicBar
 
         private void OnPlaybackFrame(object sender, EventArgs args)
         {
-            bool needsTaskbarArtwork = !taskbarPopup && Settings.OverlayEnabled && controller.ShowPlayerTrack && !controller.ManualMode;
+            bool needsTaskbarArtwork = !taskbarPopup && Settings.OverlayEnabled && controller.ShowTaskbarPlayerTrack && !controller.ManualMode;
             if (IsDisposed || (!Visible && !needsTaskbarArtwork)) return;
-            if (taskbarPopup && !controller.ShowPlayerTrack)
+            if (taskbarPopup && (!ShowSong || !Settings.OverlayEnabled || controller.ManualMode))
             {
                 HideTaskbarPopup();
                 return;
@@ -245,17 +252,19 @@ namespace MusicBar
             if (artwork == null && artworkUrl != track.DesktopArtworkUrl)
             {
                 artworkUrl = track.DesktopArtworkUrl;
-                if (artworkUrl.Length > 0) nextArtwork = nextMedia = 0;
+                if (artworkUrl.Length > 0) nextArtwork = 0;
             }
             if (Visible)
             {
-                if (!controller.ShowPlayerTrack && seeking) CancelSeek();
-                if (!resizeTimer.Enabled && !animationTimer.Enabled) Render(false);
+                if (!ShowSong && seeking) CancelSeek();
+                if (!interactionTimer.Enabled && !animationTimer.Enabled) Render(false);
             }
-            if (key.Length != 0 && !readingMedia && !sending && elapsed >= nextMedia &&
-                (Visible && !locked || artwork == null && elapsed >= nextArtwork))
-                RefreshMediaAsync(track, key, elapsed);
-            if (Visible && !locked && controller.ShowPlayerTrack && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
+            bool controlsVisible = Visible && !locked && key.Length != 0;
+            if (controlsVisible && !readingCommands && !sending && elapsed >= nextCommands)
+                RefreshCommandsAsync(track, key, elapsed);
+            if (key.Length != 0 && artwork == null && !readingArtwork && elapsed >= nextArtwork)
+                RefreshArtworkAsync(track, key, elapsed);
+            if (controlsVisible && ShowSong && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
                 RefreshFavoriteAsync(track, key, elapsed);
         }
 
@@ -265,12 +274,14 @@ namespace MusicBar
             seekPreviewUntil = 0;
             if (pressedTransport != DesktopMediaCommand.None) ReleaseTransport();
             animatedTransport = DesktopMediaCommand.None;
+            hoveredPlayback = DesktopMediaCommand.None;
             trackKey = key;
             artworkUrl = "";
             SetArtwork(null);
             commands = DesktopMediaCommand.None;
+            requestedPlayback = DesktopMediaCommand.None;
             favoriteState = DesktopFavoriteState.Unavailable;
-            nextMedia = nextArtwork = nextFavoriteCheck = 0;
+            nextCommands = nextArtwork = nextFavoriteCheck = 0;
             needsPresent = true;
         }
 
@@ -306,36 +317,43 @@ namespace MusicBar
             return total > 0 ? Color.FromArgb((int)(red / total + .5), (int)(green / total + .5), (int)(blue / total + .5)) : Color.Empty;
         }
 
-        private async void RefreshMediaAsync(MusicSnapshot track, string key, long elapsed)
+        private async void RefreshCommandsAsync(MusicSnapshot track, string key, long elapsed)
         {
-            readingMedia = true;
+            readingCommands = true;
+            nextCommands = elapsed + 1600;
             int revision = visibilityRevision;
-            bool needArtwork = artwork == null && elapsed >= nextArtwork;
-            nextMedia = elapsed + 1600;
-            if (needArtwork) nextArtwork = elapsed + 30000;
             try
             {
-                using (var media = await controller.Reader.ReadDesktopMediaAsync(track, needArtwork, Settings.OnlineLyrics ? controller.Repository : null))
-                {
-                    if (IsDisposed || (!Visible && (taskbarPopup || !Settings.OverlayEnabled)) ||
-                        revision != visibilityRevision || key != trackKey || key != controller.Snapshot.PlaybackKey) return;
-                    if (commands != media.Commands || media.Artwork != null)
-                    {
-                        commands = media.Commands;
-                        if (media.Artwork != null)
-                        {
-                            if (artwork == null)
-                            {
-                                SetArtwork(media.Artwork);
-                                media.Artwork = null;
-                                if (ArtworkLoaded != null) ArtworkLoaded(key, artwork);
-                            }
-                        }
-                        if (Visible && !resizeTimer.Enabled) Render(false);
-                    }
-                }
+                var available = await controller.Reader.ReadDesktopCommandsAsync(track);
+                if (IsDisposed || !Visible || revision != visibilityRevision || key != trackKey ||
+                    key != controller.Snapshot.PlaybackKey || commands == available) return;
+                commands = available;
+                if (!interactionTimer.Enabled) Render(false);
             }
-            finally { readingMedia = false; }
+            finally { readingCommands = false; }
+        }
+
+        private async void RefreshArtworkAsync(MusicSnapshot track, string key, long elapsed)
+        {
+            readingArtwork = true;
+            nextArtwork = elapsed + 30000;
+            int revision = visibilityRevision;
+            Bitmap image = null;
+            try
+            {
+                image = await controller.Reader.ReadDesktopArtworkAsync(track, Settings.OnlineLyrics ? controller.Repository : null);
+                if (image == null || IsDisposed || artwork != null || (!Visible && (taskbarPopup || !Settings.OverlayEnabled)) ||
+                    revision != visibilityRevision || key != trackKey || key != controller.Snapshot.PlaybackKey) return;
+                SetArtwork(image);
+                image = null;
+                if (ArtworkLoaded != null) ArtworkLoaded(key, artwork);
+                if (Visible && !interactionTimer.Enabled) Render(false);
+            }
+            finally
+            {
+                if (image != null) image.Dispose();
+                readingArtwork = false;
+            }
         }
 
         private async void RefreshFavoriteAsync(MusicSnapshot track, string key, long elapsed)
@@ -373,10 +391,11 @@ namespace MusicBar
             animateCoverClick = fromCover;
             coverHovered = false;
             hoverFrom = 0;
+            hoveredPlayback = DesktopMediaCommand.None;
             animationTimer.Start();
             Cursor = Cursors.Default;
             RestartLockTimer();
-            if (!locked) nextMedia = nextFavoriteCheck = 0;
+            if (!locked) nextCommands = nextFavoriteCheck = 0;
             Render(false);
         }
 
@@ -429,9 +448,9 @@ namespace MusicBar
             seekPreviewUntil = 0;
             CancelSeek();
             if (Capture) Capture = false;
-            if (resizeTimer.Enabled)
+            if (interactionTimer.Enabled)
             {
-                resizeTimer.Stop();
+                interactionTimer.Stop();
                 Render(false);
             }
             if (!positionDirty) return;
@@ -470,7 +489,7 @@ namespace MusicBar
             if (e.Button != MouseButtons.Left) return;
             if (locked || lockAnimating)
             {
-                if (locked && !lockAnimating && controller.ShowPlayerTrack && coverHit.Contains(e.Location))
+                if (locked && !lockAnimating && ShowSong && coverHit.Contains(e.Location))
                 {
                     coverPressed = true;
                     Capture = true;
@@ -488,11 +507,13 @@ namespace MusicBar
             }
             dragCorner = taskbarPopup ? Corner.None : layout.CornerAt(e.Location);
             if (dragCorner == Corner.None && layout.Cover.Contains(e.Location)) return;
-            if (dragCorner == Corner.None && layout.IsPlaybackArea(e.Location))
+            var command = TransportAt(layout, e.Location);
+            bool overProgress = layout.ProgressHit.Contains(e.Location);
+            if (dragCorner == Corner.None && (command != DesktopMediaCommand.None || overProgress))
             {
                 idleClock.Restart();
                 var track = controller.Snapshot;
-                if (layout.ProgressHit.Contains(e.Location) && controller.ShowPlayerTrack && track.PlaybackKey == trackKey && track.HasTimeline &&
+                if (overProgress && ShowSong && track.PlaybackKey == trackKey && track.HasTimeline &&
                     track.DurationSeconds > 0 && CanUse(DesktopMediaCommand.Seek))
                 {
                     seeking = true;
@@ -502,10 +523,10 @@ namespace MusicBar
                     Render(false);
                     return;
                 }
-                pressedTransport = TransportAt(layout, e.Location);
-                if (pressedTransport != DesktopMediaCommand.None)
+                if (CanUse(command))
                 {
-                    animatedTransport = pressedTransport;
+                    pressedTransport = animatedTransport = command;
+                    hoveredPlayback = command;
                     Capture = true;
                     Render(false);
                 }
@@ -523,10 +544,15 @@ namespace MusicBar
         {
             base.OnMouseMove(e);
             if (cardBounds.IsEmpty) return;
+            if (!locked && autoLock) idleClock.Restart();
             if (seeking)
             {
-                idleClock.Restart();
-                seekFraction = FractionAt(GetLayout().Progress, e.X);
+                double fraction = FractionAt(GetLayout().Progress, e.X);
+                if (fraction != seekFraction)
+                {
+                    seekFraction = fraction;
+                    if (!interactionTimer.Enabled) interactionTimer.Start();
+                }
                 return;
             }
             if (!dragging)
@@ -537,11 +563,18 @@ namespace MusicBar
                 SetCloseHover(adjustable && taskbarPopup && layout.Close.Contains(e.Location));
                 SetCoverHover(locked && !lockAnimating && overCover);
                 Corner corner = adjustable && !taskbarPopup ? layout.CornerAt(e.Location) : Corner.None;
+                var hovered = DesktopMediaCommand.None;
+                if (adjustable && corner == Corner.None)
+                {
+                    var command = TransportAt(layout, e.Location);
+                    if (CanUse(command)) hovered = command;
+                    else if (CanUse(DesktopMediaCommand.Seek) && ShowSong &&
+                        controller.Snapshot.HasTimeline && layout.ProgressHit.Contains(e.Location)) hovered = DesktopMediaCommand.Seek;
+                }
                 if (corner == Corner.TopLeft || corner == Corner.BottomRight) Cursor = Cursors.SizeNWSE;
                 else if (corner == Corner.TopRight || corner == Corner.BottomLeft) Cursor = Cursors.SizeNESW;
-                else Cursor = closeHovered || (overCover && !taskbarPopup) || (adjustable &&
-                    (CanUse(TransportAt(layout, e.Location)) || CanUse(DesktopMediaCommand.Seek) &&
-                    controller.ShowPlayerTrack && controller.Snapshot.HasTimeline && layout.ProgressHit.Contains(e.Location))) ? Cursors.Hand : Cursors.Default;
+                else Cursor = closeHovered || (overCover && !taskbarPopup) || hovered != DesktopMediaCommand.None ? Cursors.Hand : Cursors.Default;
+                SetPlaybackHover(hovered);
                 return;
             }
             var pointer = PointToScreen(e.Location);
@@ -561,9 +594,8 @@ namespace MusicBar
             popupLift = 0;
             cardBounds = next;
             positionDirty = true;
-            idleClock.Restart();
             if (dragCorner == Corner.None) Location = next.Location;
-            else if (!resizeTimer.Enabled) resizeTimer.Start();
+            else if (!interactionTimer.Enabled) interactionTimer.Start();
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -571,6 +603,14 @@ namespace MusicBar
             base.OnMouseLeave(e);
             SetCoverHover(false);
             SetCloseHover(false);
+            SetPlaybackHover(DesktopMediaCommand.None);
+        }
+
+        private void SetPlaybackHover(DesktopMediaCommand command)
+        {
+            if (hoveredPlayback == command) return;
+            hoveredPlayback = command;
+            Render(false);
         }
 
         private void SetCloseHover(bool value)
@@ -612,7 +652,7 @@ namespace MusicBar
             else if (coverPressed)
             {
                 coverPressed = false;
-                if (locked && !lockAnimating && controller.ShowPlayerTrack && coverHit.Contains(e.Location))
+                if (locked && !lockAnimating && ShowSong && coverHit.Contains(e.Location))
                     OpenFromCover();
                 else
                 {
@@ -625,7 +665,7 @@ namespace MusicBar
                 string key = seekingTrack;
                 double fraction = FractionAt(GetLayout().Progress, e.X);
                 CancelSeek();
-                if (controller.ShowPlayerTrack && key == controller.Snapshot.PlaybackKey && CanUse(DesktopMediaCommand.Seek))
+                if (ShowSong && key == controller.Snapshot.PlaybackKey && CanUse(DesktopMediaCommand.Seek))
                 {
                     seekFraction = fraction;
                     seekPreviewUntil = frameClock.ElapsedMilliseconds + 1600;
@@ -637,8 +677,11 @@ namespace MusicBar
             else if (pressedTransport != DesktopMediaCommand.None)
             {
                 var command = pressedTransport;
+                bool activate = !locked && TransportAt(GetLayout(), e.Location) == command;
+                if (!activate) animatedTransport = hoveredPlayback = DesktopMediaCommand.None;
                 ReleaseTransport();
-                if (!locked && TransportAt(GetLayout(), e.Location) == command) SendPlayback(command, 0);
+                if (activate) SendPlayback(command, 0);
+                else Render(false);
             }
         }
 
@@ -646,6 +689,7 @@ namespace MusicBar
         {
             if (!seeking) return;
             seeking = false;
+            interactionTimer.Stop();
             if (Capture) Capture = false;
         }
 
@@ -653,16 +697,29 @@ namespace MusicBar
         private bool CanUse(DesktopMediaCommand command)
         {
             return !sending && (command == DesktopMediaCommand.Favorite
-                ? favoriteState != DesktopFavoriteState.Unavailable && controller.ShowPlayerTrack
+                ? favoriteState != DesktopFavoriteState.Unavailable && ShowSong
                 : (commands & command) != 0);
         }
 
         private DesktopMediaCommand TransportAt(CardLayout layout, Point point)
         {
-            if (layout.Favorite.Contains(point)) return DesktopMediaCommand.Favorite;
-            if (layout.Previous.Contains(point)) return DesktopMediaCommand.Previous;
-            if (layout.Play.Contains(point)) return controller.Snapshot.IsPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play;
-            return layout.Next.Contains(point) ? DesktopMediaCommand.Next : DesktopMediaCommand.None;
+            if (layout.ButtonContains(layout.Favorite, point)) return DesktopMediaCommand.Favorite;
+            if (layout.ButtonContains(layout.Previous, point)) return DesktopMediaCommand.Previous;
+            if (layout.ButtonContains(layout.Play, point)) return PlayButtonCommand(controller.Snapshot);
+            return layout.ButtonContains(layout.Next, point) ? DesktopMediaCommand.Next : DesktopMediaCommand.None;
+        }
+
+        private DesktopMediaCommand PlayButtonCommand(MusicSnapshot track)
+        {
+            if (requestedPlayback != DesktopMediaCommand.None)
+            {
+                bool requestedPlaying = requestedPlayback == DesktopMediaCommand.Play;
+                if (track.IsPlaying != requestedPlaying && frameClock.ElapsedMilliseconds < requestedPlaybackUntil &&
+                    track.PlaybackKey == trackKey)
+                    return requestedPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play;
+                requestedPlayback = DesktopMediaCommand.None;
+            }
+            return track.IsPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play;
         }
 
         private void ReleaseTransport()
@@ -670,15 +727,16 @@ namespace MusicBar
             pressedTransport = DesktopMediaCommand.None;
             transportReleasedAt = frameClock.ElapsedMilliseconds;
             nextFrame = 0;
+            if (Visible && !IsDisposed) animationTimer.Start();
             if (Capture) Capture = false;
         }
 
         private float TransportMotion(long elapsed)
         {
-            if (pressedTransport != DesktopMediaCommand.None) return 1;
+            if (pressedTransport != DesktopMediaCommand.None) return pressedTransport == hoveredPlayback ? 1 : 0;
             if (animatedTransport == DesktopMediaCommand.None) return 0;
             float amount = Math.Max(0, 1 - (elapsed - transportReleasedAt) / (float)TransportReleaseMilliseconds);
-            return amount * amount;
+            return amount * amount * (3 - 2 * amount);
         }
 
         private async void SendPlayback(DesktopMediaCommand command, double fraction)
@@ -705,15 +763,24 @@ namespace MusicBar
                 }
                 else
                 {
+                    bool playPause = command == DesktopMediaCommand.Play || command == DesktopMediaCommand.Pause;
+                    if (playPause)
+                    {
+                        requestedPlayback = command;
+                        requestedPlaybackUntil = long.MaxValue;
+                        Render(false);
+                    }
                     bool accepted = await controller.Reader.SendDesktopCommandAsync(track, command, fraction);
+                    if (playPause && requestedPlayback == command && track.PlaybackKey == trackKey)
+                        requestedPlaybackUntil = accepted ? frameClock.ElapsedMilliseconds + 1000 : 0;
                     if (!accepted && command == DesktopMediaCommand.Seek && trackKey == track.PlaybackKey) seekPreviewUntil = 0;
                 }
             }
             finally
             {
                 sending = false;
-                nextMedia = 0;
-                if (!IsDisposed && Visible && !resizeTimer.Enabled) Render(command == DesktopMediaCommand.Favorite);
+                nextCommands = 0;
+                if (!IsDisposed && Visible && !interactionTimer.Enabled) Render(command == DesktopMediaCommand.Favorite);
             }
         }
 
@@ -731,7 +798,7 @@ namespace MusicBar
                     // The double-click message can follow a click that already opened the card.
                     if (locked && !lockAnimating)
                     {
-                        if (controller.ShowPlayerTrack) OpenFromCover();
+                        if (ShowSong) OpenFromCover();
                     }
                     else if (locked || frameClock.ElapsedMilliseconds - coverOpenedAt >= SystemInformation.DoubleClickTime)
                         SetLocked(!locked, true);
@@ -760,13 +827,14 @@ namespace MusicBar
             var layout = GetLayout();
             var track = controller.Snapshot;
             bool light = Settings.UseDaylightAt(DateTime.Now);
-            bool showSong = controller.ShowPlayerTrack;
+            bool showSong = ShowSong;
             string original = !taskbarPopup && controller.ShowPlaybackContent && (!controller.IsSongInfo || locked) ? controller.Current ?? "" : "";
             if (!taskbarPopup && string.IsNullOrWhiteSpace(original) && !locked && !track.HasTrack && !controller.ManualMode) original = "等待播放";
             string translation = Settings.DesktopCardTranslation && original.Length > 0 ? controller.CurrentTranslation : "";
             double scroll = !taskbarPopup && Settings.LongLineScroll ? Math.Max(0, Math.Min(1, (controller.OriginalLineProgress - .10) / .82)) : 0;
             bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
             long elapsed = frameClock.ElapsedMilliseconds;
+            var playButton = PlayButtonCommand(track);
             double position = hasTimeline ? track.CurrentPosition : 0;
             double requestedPosition = seekFraction * track.DurationSeconds;
             if (seekPreviewUntil > 0 && (elapsed >= seekPreviewUntil || Math.Abs(position - requestedPosition) < .8))
@@ -844,9 +912,11 @@ namespace MusicBar
             }
             int originalX = originalRow.ScrollOffset(scroll), translationX = translationRow.ScrollOffset(scroll);
             bool playbackChanged = !locked && (progress != previousProgress || seconds != previousSeconds ||
-                duration != previousDuration || hasTimeline != previousTimeline || track.IsPlaying != previousPlaying ||
+                duration != previousDuration || hasTimeline != previousTimeline || playButton != previousPlayButton ||
                 commands != previousCommands || showSong != previousShowSong || track.Title != previousTitle || track.Artist != previousArtist ||
-                track.Player != previousPlayer || motion != previousTransportMotion || previewSeek != previousSeeking);
+                track.Player != previousPlayer || motion != previousTransportMotion || previewSeek != previousSeeking ||
+                hoveredPlayback != previousHoveredPlayback || animatedTransport != previousAnimatedTransport ||
+                (requestedPlayback != DesktopMediaCommand.None) != previousPlaybackPending);
             if (!force && !needsPresent && !playbackChanged && originalX == previousOriginalX && translationX == previousTranslationX && bounds == Bounds) return;
 
             using (var graphics = Graphics.FromImage(surface))
@@ -861,7 +931,7 @@ namespace MusicBar
                 if (openness > 0)
                 {
                     graphics.SetClip(new Rectangle(0, 0, bounds.Width, panelHeight));
-                    PaintPlayback(graphics, layout, track, text, secondary, position, light, motion, previewSeek, openness, showSong);
+                    PaintPlayback(graphics, layout, track, text, secondary, position, light, motion, previewSeek, openness, showSong, playButton);
                 }
             }
             if (Bounds != bounds) Bounds = bounds;
@@ -871,7 +941,10 @@ namespace MusicBar
             previousProgress = progress;
             previousSeconds = seconds;
             previousDuration = duration;
-            previousPlaying = track.IsPlaying;
+            previousPlayButton = playButton;
+            previousPlaybackPending = requestedPlayback != DesktopMediaCommand.None;
+            previousHoveredPlayback = hoveredPlayback;
+            previousAnimatedTransport = animatedTransport;
             previousTimeline = hasTimeline;
             previousShowSong = showSong;
             previousCommands = commands;
@@ -1064,7 +1137,7 @@ namespace MusicBar
         }
 
         private void PaintPlayback(Graphics graphics, CardLayout layout, MusicSnapshot track, Color text, Color secondary,
-            double position, bool light, float motion, bool previewSeek, float opacity, bool showSong)
+            double position, bool light, float motion, bool previewSeek, float opacity, bool showSong, DesktopMediaCommand playButton)
         {
             bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
             double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / track.DurationSeconds)) : 0;
@@ -1086,7 +1159,7 @@ namespace MusicBar
             }
             if (layout.IsPopup) PaintClose(graphics, layout.Close, text, opacity);
             PaintTransport(graphics, layout.Previous, DesktopMediaCommand.Previous, text, secondary, motion, opacity);
-            PaintTransport(graphics, layout.Play, track.IsPlaying ? DesktopMediaCommand.Pause : DesktopMediaCommand.Play, text, secondary, motion, opacity);
+            PaintTransport(graphics, layout.Play, playButton, text, secondary, motion, opacity);
             PaintTransport(graphics, layout.Next, DesktopMediaCommand.Next, text, secondary, motion, opacity);
             var progress = layout.Progress;
             float center = progress.Top + progress.Height / 2f;
@@ -1103,7 +1176,7 @@ namespace MusicBar
                 if (hasTimeline && fraction > 0) graphics.DrawLine(fill, progress.Left, center, marker, center);
                 if (hasTimeline && canSeek)
                 {
-                    int size = layout.Unit(previewSeek ? 13 : 9);
+                    int size = layout.Unit(previewSeek ? 13 : hoveredPlayback == DesktopMediaCommand.Seek ? 11 : 9);
                     graphics.FillEllipse(dot, marker - size / 2f, center - size / 2f, size, size);
                 }
             }
@@ -1134,15 +1207,17 @@ namespace MusicBar
         private void PaintFavorite(Graphics graphics, Rectangle bounds, Color ink, float motion, float opacity)
         {
             if (animatedTransport != DesktopMediaCommand.Favorite) motion = 0;
+            bool hovered = hoveredPlayback == DesktopMediaCommand.Favorite && favoriteState != DesktopFavoriteState.Unavailable;
             float x = bounds.Left + bounds.Width / 2f, y = bounds.Top + bounds.Height / 2f;
-            float u = bounds.Height / 34f * (1 - .15f * motion);
+            float u = bounds.Height / 34f * (1 - .18f * motion);
+            float radius = bounds.Height * .42f * (1 - .08f * motion);
             if (favoriteState == DesktopFavoriteState.Unavailable) ink = Color.FromArgb(85, ink);
             using (var heart = new GraphicsPath())
             using (var pen = new Pen(Fade(ink, opacity), Math.Max(1, u * 1.6f)))
             using (var selected = new SolidBrush(Fade(Color.FromArgb(239, 70, 119), opacity)))
-            using (var pressed = new SolidBrush(Fade(Color.FromArgb(50, ink), opacity * motion)))
+            using (var pressed = new SolidBrush(Fade(Color.FromArgb((hovered ? 32 : 0) + (int)(74 * motion), ink), opacity)))
             {
-                if (motion > 0) graphics.FillEllipse(pressed, x - 13 * u, y - 13 * u, 26 * u, 26 * u);
+                if (hovered || motion > 0) graphics.FillEllipse(pressed, x - radius, y - radius, 2 * radius, 2 * radius);
                 heart.AddBezier(x, y - 3 * u, x - 5 * u, y - 10 * u, x - 14 * u, y - 1 * u, x, y + 7 * u);
                 heart.AddBezier(x, y + 7 * u, x + 14 * u, y - 1 * u, x + 5 * u, y - 10 * u, x, y - 3 * u);
                 heart.CloseFigure();
@@ -1153,15 +1228,18 @@ namespace MusicBar
 
         private void PaintTransport(Graphics graphics, Rectangle bounds, DesktopMediaCommand command, Color normal, Color secondary, float motion, float opacity)
         {
-            bool active = (commands & command) != 0;
             bool middle = command == DesktopMediaCommand.Play || command == DesktopMediaCommand.Pause;
+            bool active = (commands & command) != 0 || middle && requestedPlayback != DesktopMediaCommand.None;
+            bool hovered = active && (hoveredPlayback == command ||
+                middle && (hoveredPlayback & (DesktopMediaCommand.Play | DesktopMediaCommand.Pause)) != 0);
             if (animatedTransport != command && !(middle && (animatedTransport & (DesktopMediaCommand.Play | DesktopMediaCommand.Pause)) != 0)) motion = 0;
             float x = bounds.Left + bounds.Width / 2f, y = bounds.Top + bounds.Height / 2f;
-            float unit = bounds.Height / 36f * (1 - .15f * motion);
+            float unit = bounds.Height / 36f * (1 - .18f * motion);
+            float radius = bounds.Height * .45f * (1 - .08f * motion);
             using (var ink = new SolidBrush(Fade(active ? normal : Color.FromArgb(84, secondary), opacity)))
-            using (var disk = new SolidBrush(Fade(Color.FromArgb((active ? 48 : 22) + (int)(68 * motion), normal), opacity)))
+            using (var disk = new SolidBrush(Fade(Color.FromArgb((active ? 48 : 22) + (hovered ? 30 : 0) + (int)(94 * motion), normal), opacity)))
             {
-                if (middle || motion > 0) graphics.FillEllipse(disk, x - 16 * unit, y - 16 * unit, 32 * unit, 32 * unit);
+                if (middle || hovered || motion > 0) graphics.FillEllipse(disk, x - radius, y - radius, 2 * radius, 2 * radius);
                 if (command == DesktopMediaCommand.Pause)
                 {
                     graphics.FillRectangle(ink, x - 5 * unit, y - 6 * unit, 3 * unit, 12 * unit);
@@ -1184,7 +1262,7 @@ namespace MusicBar
                 controller.PlaybackFrame -= OnPlaybackFrame;
                 lockTimer.Dispose();
                 animationTimer.Dispose();
-                resizeTimer.Dispose();
+                interactionTimer.Dispose();
                 ReleaseSurfaces();
                 originalRow.Dispose();
                 translationRow.Dispose();
@@ -1342,7 +1420,7 @@ namespace MusicBar
                     Favorite = new Rectangle(Previous.Left - buttonWidth, Next.Top, buttonWidth, Next.Height);
                     Platform = new Rectangle(textLeft, Unit(68), Math.Min(Unit(76), Favorite.Left - textLeft - Unit(6)), Unit(22));
                     Progress = new Rectangle(Pad, size.Height - Unit(14), rightEdge - Pad, Unit(3));
-                    ProgressHit = Rectangle.Inflate(Progress, 0, Unit(8));
+                    ProgressHit = Rectangle.Inflate(Progress, Unit(5), Unit(8));
                     return;
                 }
                 scale = Math.Min(size.Width / 550f, size.Height / 216f);
@@ -1370,7 +1448,7 @@ namespace MusicBar
                 Title = new Rectangle(laneLeft, transportTop, metadataWidth, Unit(19));
                 Artist = new Rectangle(laneLeft, Title.Bottom, metadataWidth, Unit(17));
                 Progress = new Rectangle(laneLeft, size.Height - Unit(32), laneRight - laneLeft, Math.Max(2, Unit(3)));
-                ProgressHit = Rectangle.Inflate(Progress, 0, Unit(8));
+                ProgressHit = Rectangle.Inflate(Progress, Unit(5), Unit(8));
                 Times = new Rectangle(laneLeft - 1, size.Height - Unit(23), laneRight - laneLeft + 2, Unit(17));
             }
 
@@ -1391,8 +1469,12 @@ namespace MusicBar
                 return new Rectangle(left, row.Top, openness == 0 ? row.Right - left : row.Width, row.Height);
             }
 
-            internal bool IsPlaybackArea(Point point)
-            { return Favorite.Contains(point) || Previous.Contains(point) || Play.Contains(point) || Next.Contains(point) || ProgressHit.Contains(point); }
+            internal bool ButtonContains(Rectangle button, Point point)
+            {
+                int padding = Unit(5);
+                return point.X >= button.Left && point.X < button.Right && point.Y >= button.Top - padding &&
+                    point.Y < Math.Min(button.Bottom + padding, ProgressHit.Top);
+            }
             internal Corner CornerAt(Point point)
             {
                 int edge = Unit(25);

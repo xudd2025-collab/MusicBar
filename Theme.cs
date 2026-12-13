@@ -515,8 +515,17 @@ namespace MusicBar
         public RoundedButton() { SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true); }
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = down = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { down = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
         protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (down && !Capture) { down = false; Invalidate(); }
+            base.OnMouseCaptureChanged(e);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
             if (Theme.IsGlass && Parent != null)
@@ -530,7 +539,8 @@ namespace MusicBar
             else e.Graphics.Clear(Theme.ParentBackground(Parent));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Color background = down ? FlatAppearance.MouseDownBackColor : hover ? FlatAppearance.MouseOverBackColor : BackColor;
-            if (NavigationButton) background = Selected ? Theme.AccentSurface : hover ? Theme.Input : Theme.IsGlass ? Color.Transparent : Theme.Navigation;
+            if (NavigationButton) background = down ? (Selected ? Theme.Input : Theme.AccentSurface) :
+                Selected ? Theme.AccentSurface : hover ? Theme.Input : Theme.IsGlass ? Color.Transparent : Theme.Navigation;
             if (!Enabled) background = Theme.Surface;
             using (var path = Theme.RoundPath(new RectangleF(.5f, .5f, Math.Max(1, Width - 1), Math.Max(1, Height - 1)), Theme.IsGlass ? Height / 2f : 9))
             {
@@ -541,7 +551,7 @@ namespace MusicBar
             if (NavigationButton && NavigationSymbol != null)
             {
                 int side = Math.Max(16, (int)(Height * .6)), x = Math.Max(5, (Padding.Left - side) / 2);
-                var tile = new Rectangle(x, (Height - side) / 2, side, side);
+                var tile = new Rectangle(x, (Height - side) / 2 + (down ? 1 : 0), side, side);
                 if (navigationFont == null) navigationFont = new Font("Segoe MDL2 Assets", 12);
                 if (Theme.IsGlass)
                 {
@@ -553,6 +563,7 @@ namespace MusicBar
                 TextRenderer.DrawText(e.Graphics, NavigationSymbol, navigationFont, tile, Theme.IsGlass ? Theme.Accent : ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
             var bounds = new Rectangle(Padding.Left, Padding.Top, Math.Max(1, Width - Padding.Horizontal), Math.Max(1, Height - Padding.Vertical));
+            if (down) bounds.Offset(0, 1);
             if (ShowColorSample)
             {
                 float diameter = Math.Max(12, Height * .34f);

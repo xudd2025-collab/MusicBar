@@ -223,6 +223,7 @@ namespace MusicBar
         [DataMember] public bool OnlineLyrics = true;
         [DataMember] public bool AutoCheckUpdates = true;
         [DataMember] public bool HideWhenPaused = true;
+        [DataMember] public int TaskbarPauseHideSeconds = DefaultTaskbarPauseHideSeconds;
         // Keep the existing fullscreen hiding behavior for settings written by older builds.
         // Users can opt in from the behavior settings page when they want lyrics over a
         // fullscreen player or game.
@@ -306,6 +307,7 @@ namespace MusicBar
             AutoCheckUpdates = true;
             HideInstrumental = true;
             HideWhenPaused = true;
+            TaskbarPauseHideSeconds = DefaultTaskbarPauseHideSeconds;
             ShowWhenFullscreen = false;
             InstrumentalHoldSeconds = 10;
             KaraokeEnabled = true;
@@ -323,6 +325,7 @@ namespace MusicBar
             DesktopCardWidth = Math.Max(DesktopLyricMinimumWidth, Math.Min(1600, DesktopCardWidth));
             DesktopCardHeight = Math.Max(DesktopLyricMinimumHeight, Math.Min(640, DesktopCardHeight));
             DesktopCardAutoLockSeconds = Math.Max(MinimumDesktopCardAutoLockSeconds, Math.Min(MaximumDesktopCardAutoLockSeconds, DesktopCardAutoLockSeconds));
+            TaskbarPauseHideSeconds = Math.Max(0, Math.Min(MaximumTaskbarPauseHideSeconds, TaskbarPauseHideSeconds));
             DesktopCardCoverOpacity = Math.Max(0, Math.Min(100, DesktopCardCoverOpacity));
             DesktopCardLyricOpacity = Math.Max(0, Math.Min(100, DesktopCardLyricOpacity));
             DesktopCardFontSize = Math.Max(12, Math.Min(48, DesktopCardFontSize));
@@ -376,6 +379,7 @@ namespace MusicBar
         public int EffectiveHotkeyKey { get { return UseCustomHotkey ? HotkeyKey : 0x4D; } }
         internal const int DesktopLyricMinimumWidth = 360, DesktopLyricMinimumHeight = 156;
         internal const int DefaultDesktopCardAutoLockSeconds = 10, MinimumDesktopCardAutoLockSeconds = 1, MaximumDesktopCardAutoLockSeconds = 300;
+        internal const int DefaultTaskbarPauseHideSeconds = 3, MaximumTaskbarPauseHideSeconds = 300;
         internal const string DefaultDesktopCardFont = "Microsoft YaHei UI";
         internal Color DesktopCardInk(bool translation, bool light)
         {

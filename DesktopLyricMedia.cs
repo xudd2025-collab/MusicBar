@@ -13,13 +13,6 @@ namespace MusicBar
     [Flags]
     internal enum DesktopMediaCommand { None = 0, Previous = 1, Play = 2, Pause = 4, Next = 8, Seek = 16, Favorite = 32 }
 
-    internal sealed class DesktopLyricMedia : IDisposable
-    {
-        internal DesktopMediaCommand Commands;
-        internal Bitmap Artwork;
-        public void Dispose() { if (Artwork != null) Artwork.Dispose(); }
-    }
-
     public sealed partial class MusicSessionReader
     {
         private static readonly Lazy<HttpClient> DesktopArtworkClient = new Lazy<HttpClient>(() =>
@@ -100,47 +93,61 @@ namespace MusicBar
             return current != null && current.PlaybackKey == track.PlaybackKey && DateTime.UtcNow - current.TimestampUtc < TimeSpan.FromSeconds(2);
         }
 
-        internal Task<DesktopLyricMedia> ReadDesktopMediaAsync(MusicSnapshot track, bool needArtwork, LyricRepository catalog)
+        internal Task<DesktopMediaCommand> ReadDesktopCommandsAsync(MusicSnapshot track)
         {
             return Task.Run(async delegate
             {
-                var result = new DesktopLyricMedia();
-                if (track.Player == MusicPlayer.NetEase && track.NetEaseCanSeek) result.Commands = DesktopMediaCommand.Seek;
+                var commands = track.Player == MusicPlayer.NetEase && track.NetEaseCanSeek
+                    ? DesktopMediaCommand.Seek : DesktopMediaCommand.None;
                 try
                 {
                     if (track.Player == MusicPlayer.Bodian && BodianReader.CanControlPlayback(track))
-                        result.Commands |= DesktopMediaCommand.Previous | DesktopMediaCommand.Play | DesktopMediaCommand.Pause | DesktopMediaCommand.Next;
+                        commands |= DesktopMediaCommand.Previous | DesktopMediaCommand.Play | DesktopMediaCommand.Pause | DesktopMediaCommand.Next;
                     var match = await MatchDesktopSessionAsync(track).ConfigureAwait(false);
                     if (match != null)
                     {
-                        result.Commands |= DesktopCommands(match.Session);
-                        if (track.Player == MusicPlayer.QQMusic && (result.Commands & DesktopMediaCommand.Seek) == 0 &&
+                        commands |= DesktopCommands(match.Session);
+                        if (track.Player == MusicPlayer.QQMusic && (commands & DesktopMediaCommand.Seek) == 0 &&
                             QQDesktopSeek.CanSeek(track, ReadRawTimeline(match.Session).Position))
-                            result.Commands |= DesktopMediaCommand.Seek;
-                        if (needArtwork && match.Properties.Thumbnail != null)
-                            result.Artwork = await ReadDesktopArtworkAsync(match.Properties.Thumbnail).ConfigureAwait(false);
+                            commands |= DesktopMediaCommand.Seek;
                     }
                 }
-                catch { /* The player or its artwork can disappear during an SMTC request. */ }
-                if (needArtwork && result.Artwork == null && !_disposed)
+                catch { /* The player can disappear during an SMTC request. */ }
+                return commands;
+            });
+        }
+
+        internal Task<Bitmap> ReadDesktopArtworkAsync(MusicSnapshot track, LyricRepository catalog)
+        {
+            return Task.Run(async delegate
+            {
+                try
+                {
+                    var match = await MatchDesktopSessionAsync(track).ConfigureAwait(false);
+                    if (match != null && match.Properties.Thumbnail != null)
+                    {
+                        var artwork = await ReadDesktopArtworkAsync(match.Properties.Thumbnail).ConfigureAwait(false);
+                        if (artwork != null) return artwork;
+                    }
+                }
+                catch { /* Some players do not supply an SMTC thumbnail. */ }
+                if (_disposed) return null;
+                try
                 {
                     using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
                     {
                         deadline.CancelAfter(4500);
-                        try
+                        var artwork = await DownloadDesktopArtworkAsync(track.Player, track.DesktopArtworkUrl, deadline.Token).ConfigureAwait(false);
+                        if (artwork == null && catalog != null)
                         {
-                            result.Artwork = await DownloadDesktopArtworkAsync(track.Player, track.DesktopArtworkUrl, deadline.Token).ConfigureAwait(false);
-                            if (result.Artwork == null && catalog != null)
-                            {
-                                string alternate = await catalog.FindDesktopArtworkUrlAsync(track, deadline.Token).ConfigureAwait(false);
-                                if (!string.Equals(alternate, track.DesktopArtworkUrl, StringComparison.Ordinal))
-                                    result.Artwork = await DownloadDesktopArtworkAsync(track.Player, alternate, deadline.Token).ConfigureAwait(false);
-                            }
+                            string alternate = await catalog.FindDesktopArtworkUrlAsync(track, deadline.Token).ConfigureAwait(false);
+                            if (!string.Equals(alternate, track.DesktopArtworkUrl, StringComparison.Ordinal))
+                                artwork = await DownloadDesktopArtworkAsync(track.Player, alternate, deadline.Token).ConfigureAwait(false);
                         }
-                        catch { /* Retain the cover placeholder if the provider cannot supply an image. */ }
+                        return artwork;
                     }
                 }
-                return result;
+                catch { return null; }
             });
         }
 

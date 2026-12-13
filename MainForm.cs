@@ -97,6 +97,10 @@ namespace MusicBar
         private static extern bool IsWindowEnabled(IntPtr window);
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr window, int command);
 
         public MainForm(LyricController controller, LyricOverlay overlay, bool startInTray = false)
         {
@@ -171,7 +175,15 @@ namespace MusicBar
             {
                 if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSettingsWindow(); }
             };
-            Resize += delegate { if (WindowState == FormWindowState.Minimized) { HideSettingsWindow(); } };
+            Resize += delegate
+            {
+                if (WindowState != FormWindowState.Minimized || !Visible || exiting) return;
+                // Let Windows finish minimizing before hiding the form, so it can save its normal placement.
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (!exiting && Visible && WindowState == FormWindowState.Minimized) HideSettingsWindow();
+                });
+            };
             VisibleChanged += delegate { if (Visible) ControllerChanged(this, EventArgs.Empty); };
             Shown += delegate
             {
@@ -526,7 +538,17 @@ namespace MusicBar
             var later = Theme.Button("延后", false); later.Width = 68; later.Height = 30; later.Click += delegate { offset.Value = Math.Max(offset.Minimum, offset.Value - 0.2M); };
             timing.Controls.Add(offset); timing.Controls.Add(earlier); timing.Controls.Add(later); AddSetting(behavior, "歌词时间偏移", timing, "落后歌声时点提前，每次 0.2 秒；不改变音乐播放。");
             var click = Theme.Check("锁定位置（鼠标穿透）", s.ClickThrough); positionLock = click; click.CheckedChanged += delegate { if (!updating && s.ClickThrough != click.Checked) TogglePositionLock(); }; AddSetting(behavior, "歌词拖动", click, "取消锁定后，可按住歌词左右拖动。单击封面可打开播放卡片。");
-            var pause = Theme.Check("暂停时隐藏歌词和歌曲信息", s.HideWhenPaused); pause.CheckedChanged += delegate { if (!updating) { s.HideWhenPaused = pause.Checked; Apply(false); } }; AddSetting(behavior, "暂停播放", pause, "任务栏歌词和桌面的歌词、歌曲封面均随播放显示；关闭后可保留暂停时的内容。");
+            var pause = Theme.Check("暂停时隐藏歌词和歌曲信息", s.HideWhenPaused);
+            var pauseWait = Theme.Number(0, AppSettings.MaximumTaskbarPauseHideSeconds, s.TaskbarPauseHideSeconds, 0);
+            pauseWait.Enabled = pause.Checked;
+            pause.CheckedChanged += delegate
+            {
+                pauseWait.Enabled = pause.Checked;
+                if (!updating) { s.HideWhenPaused = pause.Checked; Apply(false); }
+            };
+            pauseWait.ValueChanged += delegate { if (!updating) { s.TaskbarPauseHideSeconds = (int)pauseWait.Value; Apply(false); } };
+            AddSetting(behavior, "暂停播放", pause, "关闭后可保留暂停时的歌词和歌曲信息。");
+            AddSetting(behavior, "任务栏暂停等待（秒）", pauseWait, "同时用于任务栏播放卡片和单独显示的封面。默认 3 秒，设为 0 则立即隐藏。");
             appearanceFullscreenSwitch = Theme.Check("全屏时显示歌词", s.ShowWhenFullscreen); appearanceFullscreenSwitch.CheckedChanged += delegate { if (!updating) { s.ShowWhenFullscreen = appearanceFullscreenSwitch.Checked; Apply(false); } }; AddSetting(behavior, "全屏播放", appearanceFullscreenSwitch, "开启后全屏视频或游戏前台时仍显示歌词；关闭则沿用全屏自动隐藏。");
             var instrumental = Theme.Check("前奏、间奏和尾奏隐藏歌词", s.HideInstrumental); instrumental.CheckedChanged += delegate { if (!updating) { s.HideInstrumental = instrumental.Checked; Apply(false); } }; AddSetting(behavior, "伴奏片段", instrumental, "空行、间奏标记和制作信息自动隐藏；下一句开始时恢复。");
             var instrumentalHold = Theme.Number(3, 20, (decimal)s.InstrumentalHoldSeconds, 1); instrumentalHold.Increment = 0.5M;
@@ -1489,7 +1511,7 @@ namespace MusicBar
         private void PlaybackFrameChanged(object sender, EventArgs args)
         {
             if (IsDisposed) return;
-            overlay.SetSongCover(controller.Settings.OverlayEnabled && controller.ShowPlayerTrack && !controller.ManualMode,
+            overlay.SetSongCover(controller.Settings.OverlayEnabled && controller.ShowTaskbarPlayerTrack && !controller.ManualMode,
                 desktopCard.CurrentArtwork);
             overlay.SetKaraokeProgress(controller.OriginalLineProgress, controller.TranslationLineProgress);
         }
@@ -1630,16 +1652,41 @@ namespace MusicBar
             Hide();
             ApplyApplicationIconVisibility();
         }
+        private static bool HasReachableTitleBar(Rectangle bounds)
+        {
+            int captionHeight = SystemInformation.CaptionHeight;
+            var caption = new Rectangle(bounds.Left, bounds.Top, bounds.Width, captionHeight);
+            foreach (var screen in Screen.AllScreens)
+            {
+                var reachable = Rectangle.Intersect(caption, screen.WorkingArea);
+                if (reachable.Width >= 64 && reachable.Height >= captionHeight / 2) return true;
+            }
+            return false;
+        }
         public void RestoreWindow()
         {
             if (exiting || IsDisposed) return;
             pendingTrayStartup = false;
             RefreshTheme(DateTime.Now);
             ApplyApplicationIconVisibility();
+            bool minimized = WindowState == FormWindowState.Minimized || (IsHandleCreated && IsIconic(Handle));
+            var normalBounds = minimized ? RestoreBounds : Bounds;
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (!Visible) Show();
-            ShowInstalledUpdate();
             if (!IsHandleCreated) return;
+            const int restore = 9;
+            if (IsIconic(Handle)) ShowWindow(Handle, restore);
+            if (WindowState == FormWindowState.Normal)
+            {
+                if (minimized && HasReachableTitleBar(normalBounds)) Bounds = normalBounds;
+                if (!HasReachableTitleBar(Bounds))
+                {
+                    var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+                    Location = new Point(work.Left + Math.Max(0, work.Width - Width) / 2,
+                        work.Top + Math.Max(0, work.Height - Height) / 2);
+                }
+            }
+            ShowInstalledUpdate();
             IntPtr target = Handle;
             if (!IsWindowEnabled(target))
             {
@@ -1656,7 +1703,7 @@ namespace MusicBar
         private void ToggleWindow()
         {
             bool foreground = IsHandleCreated && IsWindowEnabled(Handle) && GetForegroundWindow() == Handle;
-            if (Visible && WindowState != FormWindowState.Minimized && foreground) { HideSettingsWindow(); }
+            if (Visible && foreground && WindowState != FormWindowState.Minimized && HasReachableTitleBar(Bounds)) { HideSettingsWindow(); }
             else RestoreWindow();
         }
         public void ExitApplication() { exiting = true; tray.Visible = false; Close(); Application.Exit(); }

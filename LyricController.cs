@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,6 +64,8 @@ namespace MusicBar
         private DateTime pendingDurationSinceUtc;
         private string lastLoggedPlaybackState = "";
         private DateTime lastPlaybackProgressLogUtc = DateTime.MinValue;
+        private readonly Stopwatch taskbarPauseClock = new Stopwatch();
+        private string taskbarPausedTrack = "";
 
         public LyricController(AppSettings settings, SettingsStore store)
             : this(settings, store, new LyricRepository(store.DataDirectory)) { }
@@ -104,6 +107,8 @@ namespace MusicBar
             {
                 CancelRequest();
                 Snapshot = new MusicSnapshot();
+                taskbarPauseClock.Reset();
+                taskbarPausedTrack = "";
                 trackKey = "";
                 Document = null;
                 ManualMode = false;
@@ -130,6 +135,17 @@ namespace MusicBar
             if (latest != null && (latest.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || latest.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled || latest.Player == MusicPlayer.Bodian && !Settings.BodianEnabled))
                 latest = new MusicSnapshot { Status = "当前播放器插件已关闭，等待已启用的播放器。" };
             LyricDocument previousBodianLyrics = Snapshot.BodianLyrics;
+            if (latest != null && latest.HasTrack && !latest.IsPlaying && Snapshot.IsPlaying &&
+                Snapshot.HasTrack && latest.PlaybackKey == Snapshot.PlaybackKey)
+            {
+                taskbarPausedTrack = latest.PlaybackKey;
+                taskbarPauseClock.Restart();
+            }
+            else if (latest == null || !latest.HasTrack || latest.IsPlaying || latest.PlaybackKey != taskbarPausedTrack)
+            {
+                taskbarPauseClock.Reset();
+                taskbarPausedTrack = "";
+            }
             Snapshot = latest ?? new MusicSnapshot();
             LogPlaybackSnapshot(Snapshot, utcNow);
             if (Snapshot.HasTrack)
@@ -512,6 +528,16 @@ namespace MusicBar
         internal bool ShowPlayerTrack
         {
             get { return Snapshot.HasTrack && (Snapshot.IsPlaying || !Settings.HideWhenPaused); }
+        }
+
+        internal bool ShowTaskbarPlayerTrack
+        {
+            get
+            {
+                return ShowPlayerTrack || Snapshot.HasTrack && taskbarPauseClock.IsRunning &&
+                    Snapshot.PlaybackKey == taskbarPausedTrack &&
+                    taskbarPauseClock.ElapsedMilliseconds < Settings.TaskbarPauseHideSeconds * 1000L;
+            }
         }
 
         internal bool ShowPlaybackContent
