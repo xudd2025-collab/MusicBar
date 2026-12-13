@@ -550,14 +550,15 @@ namespace MusicBar
             AddSetting(behavior, "暂停播放", pause, "关闭后可保留暂停时的歌词和歌曲信息。");
             AddSetting(behavior, "任务栏暂停等待（秒）", pauseWait, "同时用于任务栏播放卡片和单独显示的封面。默认 3 秒，设为 0 则立即隐藏。");
             appearanceFullscreenSwitch = Theme.Check("全屏时显示歌词", s.ShowWhenFullscreen); appearanceFullscreenSwitch.CheckedChanged += delegate { if (!updating) { s.ShowWhenFullscreen = appearanceFullscreenSwitch.Checked; Apply(false); } }; AddSetting(behavior, "全屏播放", appearanceFullscreenSwitch, "开启后全屏视频或游戏前台时仍显示歌词；关闭则沿用全屏自动隐藏。");
-            var instrumental = Theme.Check("前奏、间奏和尾奏隐藏歌词", s.HideInstrumental); instrumental.CheckedChanged += delegate { if (!updating) { s.HideInstrumental = instrumental.Checked; Apply(false); } }; AddSetting(behavior, "伴奏片段", instrumental, "空行、间奏标记和制作信息自动隐藏；下一句开始时恢复。");
+            var instrumental = Theme.Check("前奏、间奏和尾奏隐藏任务栏歌词", s.HideInstrumental); instrumental.CheckedChanged += delegate { if (!updating) { s.HideInstrumental = instrumental.Checked; Apply(false); } }; AddSetting(behavior, "伴奏片段", instrumental, "任务栏在下一句开始时恢复。桌面歌词在间奏时保留上一句和译文。");
             var instrumentalHold = Theme.Number(3, 20, (decimal)s.InstrumentalHoldSeconds, 1); instrumentalHold.Increment = 0.5M;
             instrumentalHold.ValueChanged += delegate { if (!updating) { s.InstrumentalHoldSeconds = (double)instrumentalHold.Value; Apply(false); } }; AddSetting(behavior, "长间隔停留（秒）", instrumentalHold, "歌词未标注唱完时间时，长间隔中的旧句按此时间收起；拖长音可调大。");
             var missing = Theme.Check("没有歌词时显示歌名", s.ShowSongWhenMissing); missing.CheckedChanged += delegate { if (!updating) { s.ShowSongWhenMissing = missing.Checked; Apply(false); } }; AddSetting(behavior, "无歌词", missing, "未连接播放器时不会显示虚构歌词。");
             page.Controls.Add(behavior);
             var preview = Theme.Button("开启 / 关闭任务栏预览", false); preview.Height = 40; preview.Click += delegate { positionPreview = false; s.PreviewEnabled = !s.PreviewEnabled; Apply(false); }; page.Controls.Add(preview);
             var desktop = SettingsGrid("桌面歌词卡片");
-            desktopEnabled = Theme.Check("在桌面显示玻璃歌词卡片", s.DesktopCardEnabled);
+            desktopEnabled = Theme.Check("在桌面显示歌词和播放控件", s.DesktopCardEnabled);
+            var desktopBackground = Theme.Check("显示玻璃底板", s.DesktopCardShowBackground);
             var desktopAutoLock = Theme.Check("闲置", s.DesktopCardAutoLock);
             desktopAutoLock.AccessibleName = "启用桌面卡片自动锁定";
             desktopAutoLock.Margin = new Padding(0, 1, 8, 0);
@@ -576,6 +577,7 @@ namespace MusicBar
             {
                 if (updating) return;
                 s.DesktopCardEnabled = desktopEnabled.Checked;
+                s.DesktopCardShowBackground = desktopBackground.Checked;
                 s.DesktopCardAutoLock = desktopAutoLock.Checked;
                 s.DesktopCardAutoLockSeconds = (int)desktopLockSeconds.Value;
                 desktopLockSeconds.Enabled = desktopAutoLock.Checked;
@@ -585,15 +587,17 @@ namespace MusicBar
                 desktopCard.ApplySettings();
             };
             desktopEnabled.CheckedChanged += desktopChanged;
+            desktopBackground.CheckedChanged += desktopChanged;
             desktopAutoLock.CheckedChanged += desktopChanged;
             desktopLockSeconds.ValueChanged += desktopChanged;
             desktopTranslation.CheckedChanged += desktopChanged;
             desktopTopMost.CheckedChanged += desktopChanged;
             AddSetting(desktop, "桌面显示", desktopEnabled, "独立于任务栏歌词，随白天、夜晚或自动主题切换。");
-            AddSetting(desktop, "自动锁定", desktopLockOptions, "没有移动或缩放时开始计时。单击封面展开，双击封面可提前锁定。");
+            AddSetting(desktop, "自动锁定", desktopLockOptions, "双击封面可锁定或解锁移动和缩放。锁定后仍可控制播放、收藏和进度。");
             AddSetting(desktop, "桌面译文", desktopTranslation, "有配套译文时随当前原文更新，锁定后也显示。");
             AddSetting(desktop, "置顶", desktopTopMost, "关闭后，歌词卡片留在桌面上，其他窗口可以遮住它。");
             AddDesktopAppearance(desktop);
+            AddSetting(desktop, "卡片背景", desktopBackground, "关闭后保留封面、双语歌词和播放控件，壁纸直接透出。");
             page.Controls.Add(desktop);
         }
 
@@ -616,7 +620,7 @@ namespace MusicBar
             var settings = controller.Settings;
             desktopAppearanceTimer.Tick += delegate { SaveDesktopAppearance(); };
             AddSetting(desktop, "封面不透明度", OpacitySlider("封面不透明度", settings.DesktopCardCoverOpacity,
-                value => settings.DesktopCardCoverOpacity = value), "0% 隐藏封面，播放时仍可点击音符展开卡片。");
+                value => settings.DesktopCardCoverOpacity = value), "0% 隐藏封面，可双击音符锁定或解锁位置。");
             AddSetting(desktop, "歌词不透明度", OpacitySlider("歌词不透明度", settings.DesktopCardLyricOpacity,
                 value => settings.DesktopCardLyricOpacity = value), "同时调整原文、译文和描边的可见度。");
 

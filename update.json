@@ -1,16 +1,16 @@
 {
   "version": "1.0.34",
   "build": 1,
-  "notes": "### 新增功能\n\n- **任务栏暂停等待时间**。在「位置与行为 → 任务栏暂停等待（秒）」可自定义等待时间，默认 3 秒。任务栏播放卡片和单独显示的封面都会在倒计时结束后收起；设为 0 则立即隐藏。\n\n### Bug 修复\n\n- 修复播放控制需要等封面加载完才可用的问题。改进按钮按压反馈和点击范围，松开播放键时立即更新图标，播放器拒绝操作时恢复实际状态。\n- 修复按 F1 后设置窗口偶尔无法打开或无法从最小化恢复的问题。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
+  "notes": "### 新增功能\n\n- **任务栏暂停等待时间**。在「位置与行为 → 任务栏暂停等待（秒）」可自定义等待时间，默认 3 秒。任务栏播放卡片和单独显示的封面都会在倒计时结束后收起；设为 0 则立即隐藏。\n- **桌面歌词背景开关**。在「位置与行为 → 桌面歌词卡片」可关闭玻璃底板，保留封面、双语歌词和播放控件。玻璃底板支持白天、夜晚和封面取色。\n\n### Bug 修复\n\n- 修复播放控制需要等封面加载完才可用的问题。改进按钮按压反馈和点击范围，松开播放键时立即更新图标，播放器拒绝操作时恢复实际状态。\n- 修复按 F1 后设置窗口偶尔无法打开或无法从最小化恢复的问题。\n- 修复桌面卡片锁定后只剩封面的问题。双击封面只切换位置和尺寸锁定，锁定时仍可播放、切歌、收藏和拖进度条。\n- 修复桌面歌词在间奏消失、长句不滚动的问题。间奏保留上一句及译文，长句和逐字高亮跟随同一句的播放进度。没有可用歌词时，桌面卡片使用紧凑布局。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
   "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.34",
   "installer": {
     "name": "MusicBar-Setup-1.0.34.exe",
-    "sha256": "06e9db1ba3dbc50ab6d35fbc087991b7b5de600c4f661495bd911831a2ec2021",
+    "sha256": "8e74a704f646c7c607fe2443cd933f95b93ffdebe81d0f83531ddb9c954875fd",
     "urls": [
       "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.34/MusicBar-Setup-1.0.34.exe",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.34/build-1/MusicBar-Setup-1.0.34.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/build-1/MusicBar-Setup-1.0.34.exe",
-      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/build-1/MusicBar-Setup-1.0.34.exe"
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.34/MusicBar-Setup-1.0.34.exe",
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/MusicBar-Setup-1.0.34.exe",
+      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/MusicBar-Setup-1.0.34.exe"
     ]
   }
 }

@@ -161,6 +161,8 @@ namespace MusicBar
                     upgraded.DesktopCardWidth == 586 && upgraded.DesktopCardHeight == 216 && upgraded.DesktopCardAutoLockSeconds == 10,
                     "old settings receive desktop card defaults without enabling it");
                 upgraded.DesktopCardAutoLockSeconds = 23;
+                Check(upgraded.DesktopCardShowBackground, "desktop glass remains visible after upgrading old settings");
+                upgraded.DesktopCardShowBackground = false;
                 Check(upgraded.DesktopCardCoverOpacity == 100 && upgraded.DesktopCardLyricOpacity == 100 &&
                     upgraded.DesktopCardFont == AppSettings.DefaultDesktopCardFont && upgraded.DesktopCardTranslationFont == "" &&
                     upgraded.DesktopCardFontSize == 28 && upgraded.DesktopCardTranslationFontSize == 22 &&
@@ -175,6 +177,7 @@ namespace MusicBar
                 upgraded.DesktopCardTranslationColor = "#AABBFF";
                 Check(store.Save(upgraded), "desktop appearance settings are saved");
                 var desktopRestored = store.Load();
+                Check(!desktopRestored.DesktopCardShowBackground, "desktop background switch survives restart");
                 Check(desktopRestored.DesktopCardAutoLockSeconds == 23, "custom desktop lock time survives restart");
                 desktopRestored.DesktopCardAutoLockSeconds = 0;
                 desktopRestored.Normalize();

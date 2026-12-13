@@ -188,6 +188,34 @@ namespace MusicBar
     // A separate, per-pixel alpha window. It does not attach to Explorer or either player.
     public sealed class LyricOverlay : Form
     {
+        internal static bool IsRightToLeft(string text)
+        {
+            foreach (char c in text ?? "")
+            {
+                if (!char.IsLetter(c)) continue;
+                return c >= '\u0590' && c <= '\u08ff' || c >= '\ufb1d' && c <= '\ufdff' || c >= '\ufe70' && c <= '\ufefc';
+            }
+            return false;
+        }
+
+        internal static float[] MeasureCharacterEdges(Graphics graphics, string text, Font font, StringFormat format, float measuredWidth)
+        {
+            var edges = new float[text.Length + 1];
+            var elements = StringInfo.GetTextElementEnumerator(text);
+            float advance = 0;
+            while (elements.MoveNext())
+            {
+                string element = elements.GetTextElement();
+                float width = graphics.MeasureString(element, font, PointF.Empty, format).Width;
+                int at = elements.ElementIndex;
+                for (int n = 1; n <= element.Length; n++) edges[at + n] = advance + width * n / element.Length;
+                advance += width;
+            }
+            if (advance > 0)
+                for (int n = 0; n < edges.Length; n++) edges[n] *= measuredWidth / advance;
+            return edges;
+        }
+
         private sealed class LineDrawing : IDisposable
         {
             internal readonly LyricScrollState Scroll = new LyricScrollState();
@@ -261,23 +289,10 @@ namespace MusicBar
                         if (!scrolling) fit = Math.Min(fit, Math.Max(1, row.Width - padding * 2) / glyphs.Width);
                         using (Matrix normalize = new Matrix(fit, 0, 0, fit, -glyphs.Left * fit, -glyphs.Top * fit)) path.Transform(normalize);
                         _glyphSize = path.GetBounds().Size;
-                        _characterEdges = new float[text.Length + 1];
                         using (var bitmap = new Bitmap(1, 1))
                         using (var measure = Graphics.FromImage(bitmap))
                         using (var font = new Font(family, pixels, style, GraphicsUnit.Pixel))
-                        {
-                            var elements = StringInfo.GetTextElementEnumerator(text);
-                            float advance = 0;
-                            while (elements.MoveNext())
-                            {
-                                string element = elements.GetTextElement();
-                                float width = measure.MeasureString(element, font, PointF.Empty, format).Width;
-                                int at = elements.ElementIndex;
-                                for (int n = 1; n <= element.Length; n++) _characterEdges[at + n] = advance + width * n / element.Length;
-                                advance += width;
-                            }
-                            if (advance > 0) for (int n = 0; n < _characterEdges.Length; n++) _characterEdges[n] *= _glyphSize.Width / advance;
-                        }
+                            _characterEdges = MeasureCharacterEdges(measure, text, font, format, _glyphSize.Width);
                         _path = path;
                         path = null;
                     }
@@ -288,16 +303,6 @@ namespace MusicBar
             // Glyph paths do not reliably use Windows' script font fallback.
             // Keep a capable user font, otherwise select an installed family
             // which actually covers the script before constructing its path.
-            private static bool IsRightToLeft(string text)
-            {
-                foreach (char c in text ?? "")
-                {
-                    if (!char.IsLetter(c)) continue;
-                    return c >= '\u0590' && c <= '\u08ff' || c >= '\ufb1d' && c <= '\ufdff' || c >= '\ufe70' && c <= '\ufefc';
-                }
-                return false;
-            }
-
             private static string ReadableFont(string text, string fontName, bool bold)
             {
                 if (FontHasGlyphs(text, fontName, bold)) return fontName;

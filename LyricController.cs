@@ -545,6 +545,27 @@ namespace MusicBar
             get { return ManualMode ? ManualPlaying || !Settings.HideWhenPaused : ShowPlayerTrack; }
         }
 
+        internal int GetDesktopLyricLine(out string original, out string translation)
+        {
+            original = IsSongInfo ? "" : Current ?? "";
+            translation = CurrentTranslation ?? "";
+            if (!string.IsNullOrWhiteSpace(original)) return CurrentLineIndex;
+            if (Document == null) return -1;
+
+            // The taskbar may clear the line during instrumental sections.
+            // Keep the last sung line and its paired translation on the desktop.
+            for (int index = Math.Min(CurrentLineIndex, Document.Lines.Count - 1); index >= 0; index--)
+            {
+                var line = Document.Lines[index];
+                if (string.IsNullOrWhiteSpace(line.Text) || LrcParser.IsNonVocalCue(line.Text) ||
+                    index == 0 && line.Seconds <= 5 && IsTrackHeading(line.Text)) continue;
+                original = line.Text;
+                translation = LrcParser.GetTranslationForLine(Document, index);
+                return index;
+            }
+            return -1;
+        }
+
         public bool ShouldDisplay
         {
             get

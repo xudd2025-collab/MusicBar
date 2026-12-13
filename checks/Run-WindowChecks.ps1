@@ -105,7 +105,7 @@ try {
     [void]$type.GetMethod('ToggleWindow',$flags).Invoke($form, @()); if (-not $form.ShowInTaskbar -or -not $form.Visible) { throw 'Second restore failed.' }
 
     $track = New-Object MusicBar.MusicSnapshot
-    $track.Player = 'NetEase'; $track.Title = 'Card interaction check'
+    $track.Player = 'NetEase'; $track.Title = 'Card interaction check'; $track.Artist = 'MusicBar'
     $track.IsPlaying = $true; $track.HasTimeline = $true; $track.InterpolateTimeline = $false; $track.DurationSeconds = 120
     $controller.Snapshot = $track
     $card = $type.GetField('desktopCard',$flags).GetValue($form)
@@ -166,6 +166,161 @@ try {
     if ($shownProgress -lt $progress.Width - 12) { throw 'Dragging did not redraw the preview independently of the player ticker.' }
     $cardType.GetMethod('CancelSeek',$flags).Invoke($card, @())
 
+    function Get-CardField([string]$name) {
+        $cardType.GetField($name,$flags).GetValue($card)
+    }
+    function Get-CardBox([string]$name) {
+        $currentLayout = $cardType.GetMethod('GetLayout',$flags).Invoke($card, @())
+        $currentLayout.GetType().GetField($name,$flags).GetValue($currentLayout)
+    }
+    function Invoke-CardMessage([int]$number, [int]$x, [int]$y) {
+        $packed = [IntPtr](($x -band 65535) -bor (($y -band 65535) -shl 16))
+        $message = [Windows.Forms.Message]::Create($card.Handle, $number, [IntPtr]::Zero, $packed)
+        $arguments = [object[]]@($message)
+        $cardType.GetMethod('WndProc',$flags).Invoke($card,$arguments)
+        $arguments[0].Result.ToInt32()
+    }
+    function Invoke-CardMouse([string]$method,[int]$x,[int]$y) {
+        $cardType.GetMethod($method,$flags).Invoke($card, @([Windows.Forms.MouseEventArgs]::new('Left', 1, $x, $y, 0)))
+    }
+    function Switch-CardLock {
+        $cover = Get-CardBox 'Cover'
+        $x = $cover.Left + [int]($cover.Width / 2)
+        $y = $cover.Top + [int]($cover.Height / 2)
+        $wasLocked = Get-CardField 'locked'
+        $before = $card.Bounds
+        Invoke-CardMouse 'OnMouseDown' $x $y
+        Invoke-CardMouse 'OnMouseUp' $x $y
+        if ((Get-CardField 'locked') -ne $wasLocked) { throw 'Single click changed position lock.' }
+        [void](Invoke-CardMessage 0x203 $x $y)
+        Invoke-CardMouse 'OnMouseUp' $x $y
+        if ((Get-CardField 'locked') -eq $wasLocked -or $card.Bounds -ne $before) { throw 'Cover double-click moved the card or did not toggle lock once.' }
+    }
+    function Save-CardPreview([string]$name) {
+        if ($PreviewDirectory) {
+            (Get-CardField 'surface').Save((Join-Path $PreviewDirectory ($name + '.png')), [Drawing.Imaging.ImageFormat]::Png)
+        }
+    }
+    if ($card.Height -ge $settings.DesktopCardHeight -or (Get-CardBox 'Times').Bottom -gt $card.Height) {
+        throw 'The no-lyrics layout retained blank space or clipped the timeline.'
+    }
+    $commands.SetValue($card, [Enum]::Parse($commands.FieldType, 'Seek, Play, Pause, Previous, Next'))
+    $favorite = $cardType.GetField('favoriteState',$flags)
+    $favorite.SetValue($card, [Enum]::Parse($favorite.FieldType, 'NotFavorited'))
+    $settings.InterfaceMode = 'dark'
+    $renderCard.Invoke($card, @($true))
+    Save-CardPreview 'desktop-compact'
+    $settings.DesktopCardShowBackground = $false
+    Switch-CardLock
+    $fixedBounds = $card.Bounds
+    foreach ($part in 'Play','Previous','Next','Favorite','Progress') {
+        $box = Get-CardBox $part
+        $x = $box.Left + 4
+        $y = $box.Top + [int]($box.Height / 2)
+        if ((Invoke-CardMessage 0x84 ($card.Left + $x) ($card.Top + $y)) -ne 1 -or (Get-CardField 'surface').GetPixel($x,$y).A -eq 0) {
+            throw "Locked transparent control failed hit-testing: $part"
+        }
+        Invoke-CardMouse 'OnMouseDown' $x $y
+        if ($part -eq 'Progress') {
+            Move-CardPointer ($box.Right - 1) $y
+            if (!(Get-CardField 'seeking') -or (Get-CardField 'seekFraction') -lt .95) { throw 'Seek while locked failed.' }
+            $cardType.GetMethod('CancelSeek',$flags).Invoke($card, @())
+        } else {
+            $expectedCommand = if ($part -eq 'Play') { 'Pause' } else { $part }
+            if ($pressed.GetValue($card).ToString() -ne $expectedCommand) { throw "Locked click missed $part." }
+            # Release outside so the test never changes a real player's favorites or queue.
+            Invoke-CardMouse 'OnMouseUp' 1 1
+        }
+    }
+    foreach ($p in @(@(2,2),@(($card.Width - 2),2),@(2,($card.Height - 2)),@(($card.Width - 2),($card.Height - 2)),@(140,20))) {
+        Invoke-CardMouse 'OnMouseDown' $p[0] $p[1]
+        Move-CardPointer ($p[0] + 20) ($p[1] + 15)
+        Invoke-CardMouse 'OnMouseUp' $p[0] $p[1]
+        if ((Get-CardField 'dragging') -or $card.Bounds -ne $fixedBounds) { throw 'Position or size changed while locked.' }
+    }
+    Switch-CardLock
+    Invoke-CardMouse 'OnMouseDown' 140 20
+    Move-CardPointer 150 10
+    Invoke-CardMouse 'OnMouseUp' 150 10
+    if ($card.Location -eq $fixedBounds.Location) { throw 'Unlock did not allow movement.' }
+    $beforeResize = $card.Bounds
+    Invoke-CardMouse 'OnMouseDown' ($card.Width - 2) ($card.Height - 2)
+    Move-CardPointer ($beforeResize.Width + 10) ($beforeResize.Height + 8)
+    Invoke-CardMouse 'OnMouseUp' ($beforeResize.Width - 2) ($beforeResize.Height - 2)
+    if ($card.Width -le $beforeResize.Width -or [Math]::Abs($card.Height - $beforeResize.Height - 10) -gt 1 -or
+        $store.Load().DesktopCardWidth -ne $card.Width) { throw 'Compact resizing failed to track the pointer or persist.' }
+    $settings.DesktopCardShowBackground = $true
+    $settings.DesktopCardLyricColor = $settings.ActiveColor = '#52C4F7'
+    $settings.DesktopCardTranslation = $settings.KaraokeEnabled = $settings.LongLineScroll = $settings.HideInstrumental = $true
+    $doc = New-Object MusicBar.LyricDocument
+    $doc.Lines.Add([MusicBar.LyricLine]::new(0,'穿过晨雾沿着海岸一直向前走直到看见远方的灯塔亮起'))
+    $doc.Lines.Add([MusicBar.LyricLine]::new(10,'[Interlude]'))
+    $doc.Lines.Add([MusicBar.LyricLine]::new(20,'風の音を聞く'))
+    $doc.Translation = "[00:00.00]Walk along the shore until the distant lighthouse comes into view`n[00:20.00]听风声"
+    $controller.Document = $doc
+    $updateLine = $controller.GetType().GetMethod('UpdateLine',$flags)
+    function Show-LyricPosition([double]$seconds) {
+        $track.PositionSeconds = $seconds
+        $updateLine.Invoke($controller,@())
+        $renderCard.Invoke($card,@($false))
+    }
+    Show-LyricPosition 1
+    $settings.DesktopCardAutoLock = $true
+    $settings.DesktopCardAutoLockSeconds = 1
+    $cardType.GetMethod('ApplySettings',$flags).Invoke($card, @())
+    $unlockedBounds = $card.Bounds
+    Start-Sleep -Milliseconds 1050
+    $idleTimer = Get-CardField 'lockTimer'
+    $idleTimer.GetType().GetMethod('OnTick',$flags).Invoke($idleTimer, @([EventArgs]::Empty))
+    if (!(Get-CardField 'locked') -or $card.Bounds -ne $unlockedBounds -or (Get-CardField 'desktopSuppressed')) { throw 'Idle lock collapsed the desktop card.' }
+    $settings.DesktopCardAutoLock = $false
+    $cardType.GetMethod('ApplySettings',$flags).Invoke($card, @())
+    $firstBounds = $card.Bounds
+    $firstX = Get-CardField 'previousOriginalX'
+    $firstTranslation = Get-CardField 'previousTranslationX'
+    $firstSung = Get-CardField 'previousOriginalSung'
+    $firstTranslatedSung = Get-CardField 'previousTranslationSung'
+    Save-CardPreview 'desktop-start'
+    Show-LyricPosition 6
+    if ((Get-CardField 'previousOriginalX') -le $firstX -or (Get-CardField 'previousTranslationX') -le $firstTranslation -or
+        (Get-CardField 'previousOriginalSung') -le $firstSung -or (Get-CardField 'previousTranslationSung') -le $firstTranslatedSung) {
+        throw 'Locked lyrics and translation failed to scroll and advance karaoke together.'
+    }
+    Save-CardPreview 'desktop-progress'
+    Show-LyricPosition 1
+    if ((Get-CardField 'previousOriginalX') -ne $firstX -or (Get-CardField 'previousOriginalSung') -ne $firstSung) { throw 'Seek did not rewind lyrics.' }
+    $settings.InterfaceMode = 'light'
+    Show-LyricPosition 13
+    $row = Get-CardField 'originalRow'
+    $translated = Get-CardField 'translationRow'
+    $rowValue = $row.GetType().GetField('value',$flags)
+    if ($controller.Current -ne '' -or $rowValue.GetValue($row) -ne $doc.Lines[0].Text -or !$rowValue.GetValue($translated) -or
+        $card.Bounds -ne $firstBounds) { throw 'Interlude hid the desktop line, dropped translation or moved the card.' }
+    Save-CardPreview 'desktop-interlude'
+    Show-LyricPosition 22
+    if ($rowValue.GetValue($row) -ne $doc.Lines[2].Text -or $rowValue.GetValue($translated) -ne '听风声') { throw 'The next bilingual line did not resume.' }
+    $shortProgress = Get-CardField 'previousOriginalSung'
+    Show-LyricPosition 24
+    if ((Get-CardField 'previousOriginalX') -ne 0 -or (Get-CardField 'previousOriginalSung') -le $shortProgress) { throw 'Short lyric did not advance its highlight.' }
+    $settings.KaraokeEnabled = $false
+    Show-LyricPosition 22
+    if ((Get-CardField 'previousOriginalSung') -ne 0) { throw 'Desktop karaoke ignored the appearance setting.' }
+    $settings.KaraokeEnabled = $true
+    $settings.DesktopCardShowBackground = $false
+    Show-LyricPosition 23
+    Save-CardPreview 'desktop-transparent'
+    $track.IsPlaying = $false
+    $renderCard.Invoke($card,@($false))
+    if (!(Get-CardField 'desktopSuppressed') -or !(Get-CardField 'coverHit').IsEmpty) { throw 'Paused desktop remained interactive.' }
+    $track.IsPlaying = $true
+    Show-LyricPosition 24
+    if ((Get-CardField 'desktopSuppressed') -or (Get-CardField 'coverHit').IsEmpty -or !(Get-CardField 'locked')) { throw 'Resuming lost the locked desktop card.' }
+    $controller.Document = $null
+    $settings.DesktopCardShowBackground = $true
+    $settings.InterfaceMode = 'auto'
+    Show-LyricPosition 0
+    'Desktop checks passed: compact resize, lock, mouse hit-testing, transparent controls, bilingual scrolling, seek, interlude, pause and resume.'
+
     $cardType.GetField('readingArtwork',$flags).SetValue($card, $true)
     $nextCommands = $cardType.GetField('nextCommands',$flags)
     $nextCommands.SetValue($card, [long]0)
@@ -192,7 +347,7 @@ try {
         $togglePopup = $cardType.GetMethod('ToggleTaskbarPopup',$flags)
         $anchor = [Drawing.Rectangle]::new(25, [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom - 30, 30, 30)
         $paused = New-Object MusicBar.MusicSnapshot
-        $paused.Player = $track.Player; $paused.Title = $track.Title
+        $paused.Player = $track.Player; $paused.Title = $track.Title; $paused.Artist = $track.Artist
         $togglePopup.Invoke($popup, @($anchor, $null))
         $applySnapshot.Invoke($controller, @($paused.PSObject.BaseObject, [DateTime]::UtcNow))
         $updateCover.Invoke($form, @($null, [EventArgs]::Empty))

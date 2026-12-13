@@ -210,6 +210,7 @@ namespace MusicBar
         [DataMember] public bool OverlayEnabled = true;
         [DataMember] public bool DesktopCardEnabled;
         [DataMember] public bool DesktopCardAutoLock = true;
+        [DataMember] public bool DesktopCardShowBackground = true;
         [DataMember] public int DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
         [DataMember] public bool DesktopCardTranslation = true;
         [DataMember] public bool DesktopCardTopMost;
@@ -289,6 +290,7 @@ namespace MusicBar
             // Older portable settings must get the new display defaults as well.
             ShowTranslation = true;
             DesktopCardAutoLock = DesktopCardTranslation = true;
+            DesktopCardShowBackground = true;
             DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
             DesktopCardWidth = 586;
             DesktopCardHeight = 216;
