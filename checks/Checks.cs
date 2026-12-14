@@ -161,13 +161,26 @@ namespace MusicBar
                     upgraded.DesktopCardWidth == 586 && upgraded.DesktopCardHeight == 216 && upgraded.DesktopCardAutoLockSeconds == 10,
                     "old settings receive desktop card defaults without enabling it");
                 upgraded.DesktopCardAutoLockSeconds = 23;
-                Check(upgraded.DesktopCardShowBackground, "desktop glass remains visible after upgrading old settings");
+                Check(upgraded.DesktopCardShowBackground && upgraded.DesktopCardBackgroundOpacity == 14, "older settings use light desktop glass");
+                upgraded.DesktopCardBackgroundOpacity = 0;
                 upgraded.DesktopCardShowBackground = false;
-                Check(upgraded.DesktopCardCoverOpacity == 100 && upgraded.DesktopCardLyricOpacity == 100 &&
+                Check(upgraded.DesktopCardShowCover && upgraded.DesktopCardWallpaperColors &&
+                    upgraded.DesktopCardPlaybackOpacity == 100 && upgraded.DesktopCardCoverOpacity == 85, "desktop cover defaults are visible and wallpaper-aware");
+                Check(upgraded.DesktopCardLyricOpacity == 100 &&
                     upgraded.DesktopCardFont == AppSettings.DefaultDesktopCardFont && upgraded.DesktopCardTranslationFont == "" &&
                     upgraded.DesktopCardFontSize == 28 && upgraded.DesktopCardTranslationFontSize == 22 &&
                     upgraded.DesktopCardLyricColor == "" && upgraded.DesktopCardTranslationColor == "", "old settings keep the desktop card appearance");
+                upgraded.DesktopCardShowCover = false;
+                upgraded.DesktopCardCoverOpacity = 62;
+                upgraded.DesktopCardWallpaperColors = false;
+                upgraded.DesktopCardPlaybackOpacity = 74;
+                Check(store.Save(upgraded), "hidden desktop cover saves successfully");
+                var hidden = store.Load();
+                Check(!hidden.DesktopCardShowCover && hidden.DesktopCardCoverOpacity == 62 && !hidden.DesktopCardWallpaperColors &&
+                    hidden.DesktopCardPlaybackOpacity == 74, "hiding the cover preserves opacity, tint preference and playback opacity");
+                upgraded.DesktopCardShowCover = true;
                 upgraded.DesktopCardCoverOpacity = 0;
+                upgraded.DesktopCardPlaybackOpacity = -1;
                 upgraded.DesktopCardLyricOpacity = 42;
                 upgraded.DesktopCardFont = "Georgia";
                 upgraded.DesktopCardTranslationFont = "Segoe UI";
@@ -177,7 +190,14 @@ namespace MusicBar
                 upgraded.DesktopCardTranslationColor = "#AABBFF";
                 Check(store.Save(upgraded), "desktop appearance settings are saved");
                 var desktopRestored = store.Load();
-                Check(!desktopRestored.DesktopCardShowBackground, "desktop background switch survives restart");
+                Check(!desktopRestored.DesktopCardShowCover && desktopRestored.DesktopCardPlaybackOpacity == 0,
+                    "zero opacity hides the cover and negative playback opacity is clamped");
+                desktopRestored.DesktopCardPlaybackOpacity = 102;
+                Check(!desktopRestored.DesktopCardShowBackground && desktopRestored.DesktopCardBackgroundOpacity == 0, "desktop background switch and zero opacity survive restart");
+                desktopRestored.DesktopCardBackgroundOpacity = 125;
+                desktopRestored.Normalize();
+                Check(desktopRestored.DesktopCardPlaybackOpacity == 100, "desktop playback opacity is bounded");
+                Check(desktopRestored.DesktopCardBackgroundOpacity == 100, "desktop glass opacity is bounded");
                 Check(desktopRestored.DesktopCardAutoLockSeconds == 23, "custom desktop lock time survives restart");
                 desktopRestored.DesktopCardAutoLockSeconds = 0;
                 desktopRestored.Normalize();

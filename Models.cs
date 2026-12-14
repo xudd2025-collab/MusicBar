@@ -211,13 +211,16 @@ namespace MusicBar
         [DataMember] public bool DesktopCardEnabled;
         [DataMember] public bool DesktopCardAutoLock = true;
         [DataMember] public bool DesktopCardShowBackground = true;
+        [DataMember] public int DesktopCardBackgroundOpacity = DefaultDesktopCardBackgroundOpacity;
         [DataMember] public int DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
         [DataMember] public bool DesktopCardTranslation = true;
         [DataMember] public bool DesktopCardTopMost;
         [DataMember] public bool DesktopCardPositioned;
         [DataMember] public int DesktopCardX, DesktopCardY;
         [DataMember] public int DesktopCardWidth = 586, DesktopCardHeight = 216;
-        [DataMember] public int DesktopCardCoverOpacity = 100, DesktopCardLyricOpacity = 100;
+        [DataMember] public bool DesktopCardShowCover = true, DesktopCardWallpaperColors = true;
+        [DataMember] public int DesktopCardCoverOpacity = DefaultDesktopCardCoverOpacity, DesktopCardLyricOpacity = 100;
+        [DataMember] public int DesktopCardPlaybackOpacity = 100;
         [DataMember] public int DesktopCardFontSize = 28, DesktopCardTranslationFontSize = 22;
         [DataMember] public string DesktopCardFont = DefaultDesktopCardFont, DesktopCardTranslationFont = "";
         [DataMember] public string DesktopCardLyricColor = "", DesktopCardTranslationColor = "";
@@ -291,10 +294,13 @@ namespace MusicBar
             ShowTranslation = true;
             DesktopCardAutoLock = DesktopCardTranslation = true;
             DesktopCardShowBackground = true;
+            DesktopCardBackgroundOpacity = DefaultDesktopCardBackgroundOpacity;
             DesktopCardAutoLockSeconds = DefaultDesktopCardAutoLockSeconds;
             DesktopCardWidth = 586;
             DesktopCardHeight = 216;
-            DesktopCardCoverOpacity = DesktopCardLyricOpacity = 100;
+            DesktopCardShowCover = DesktopCardWallpaperColors = true;
+            DesktopCardCoverOpacity = DefaultDesktopCardCoverOpacity;
+            DesktopCardPlaybackOpacity = DesktopCardLyricOpacity = 100;
             DesktopCardFontSize = 28;
             DesktopCardTranslationFontSize = 22;
             LongLineScroll = true;
@@ -328,7 +334,10 @@ namespace MusicBar
             DesktopCardHeight = Math.Max(DesktopLyricMinimumHeight, Math.Min(640, DesktopCardHeight));
             DesktopCardAutoLockSeconds = Math.Max(MinimumDesktopCardAutoLockSeconds, Math.Min(MaximumDesktopCardAutoLockSeconds, DesktopCardAutoLockSeconds));
             TaskbarPauseHideSeconds = Math.Max(0, Math.Min(MaximumTaskbarPauseHideSeconds, TaskbarPauseHideSeconds));
+            DesktopCardBackgroundOpacity = Math.Max(0, Math.Min(100, DesktopCardBackgroundOpacity));
             DesktopCardCoverOpacity = Math.Max(0, Math.Min(100, DesktopCardCoverOpacity));
+            if (DesktopCardCoverOpacity == 0) DesktopCardShowCover = false;
+            DesktopCardPlaybackOpacity = Math.Max(0, Math.Min(100, DesktopCardPlaybackOpacity));
             DesktopCardLyricOpacity = Math.Max(0, Math.Min(100, DesktopCardLyricOpacity));
             DesktopCardFontSize = Math.Max(12, Math.Min(48, DesktopCardFontSize));
             DesktopCardTranslationFontSize = Math.Max(12, Math.Min(48, DesktopCardTranslationFontSize));
@@ -380,6 +389,8 @@ namespace MusicBar
         }
         public int EffectiveHotkeyKey { get { return UseCustomHotkey ? HotkeyKey : 0x4D; } }
         internal const int DesktopLyricMinimumWidth = 360, DesktopLyricMinimumHeight = 156;
+        internal const int DefaultDesktopCardBackgroundOpacity = 14;
+        internal const int DefaultDesktopCardCoverOpacity = 85;
         internal const int DefaultDesktopCardAutoLockSeconds = 10, MinimumDesktopCardAutoLockSeconds = 1, MaximumDesktopCardAutoLockSeconds = 300;
         internal const int DefaultTaskbarPauseHideSeconds = 3, MaximumTaskbarPauseHideSeconds = 300;
         internal const string DefaultDesktopCardFont = "Microsoft YaHei UI";

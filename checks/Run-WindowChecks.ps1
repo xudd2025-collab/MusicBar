@@ -184,17 +184,17 @@ try {
         $cardType.GetMethod($method,$flags).Invoke($card, @([Windows.Forms.MouseEventArgs]::new('Left', 1, $x, $y, 0)))
     }
     function Switch-CardLock {
-        $cover = Get-CardBox 'Cover'
-        $x = $cover.Left + [int]($cover.Width / 2)
-        $y = $cover.Top + [int]($cover.Height / 2)
+        $badge = Get-CardBox 'LockBadge'
+        $x = $badge.Left + [int]($badge.Width / 2)
+        $y = $badge.Top + [int]($badge.Height / 2)
         $wasLocked = Get-CardField 'locked'
         $before = $card.Bounds
         Invoke-CardMouse 'OnMouseDown' $x $y
         Invoke-CardMouse 'OnMouseUp' $x $y
-        if ((Get-CardField 'locked') -ne $wasLocked) { throw 'Single click changed position lock.' }
+        if ((Get-CardField 'locked') -eq $wasLocked) { throw 'Single click on lock badge did not toggle position lock.' }
         [void](Invoke-CardMessage 0x203 $x $y)
         Invoke-CardMouse 'OnMouseUp' $x $y
-        if ((Get-CardField 'locked') -eq $wasLocked -or $card.Bounds -ne $before) { throw 'Cover double-click moved the card or did not toggle lock once.' }
+        if ((Get-CardField 'locked') -eq $wasLocked -or $card.Bounds -ne $before) { throw 'Second press on the badge moved the card or undid the toggle.' }
     }
     function Save-CardPreview([string]$name) {
         if ($PreviewDirectory) {
@@ -217,7 +217,7 @@ try {
         $box = Get-CardBox $part
         $x = $box.Left + 4
         $y = $box.Top + [int]($box.Height / 2)
-        if ((Invoke-CardMessage 0x84 ($card.Left + $x) ($card.Top + $y)) -ne 1 -or (Get-CardField 'surface').GetPixel($x,$y).A -eq 0) {
+        if ((Invoke-CardMessage 0x84 ($card.Left + $x) ($card.Top + $y)) -ne 1 -or !$card.Region.IsVisible($x,$y)) {
             throw "Locked transparent control failed hit-testing: $part"
         }
         Invoke-CardMouse 'OnMouseDown' $x $y
@@ -239,9 +239,12 @@ try {
         if ((Get-CardField 'dragging') -or $card.Bounds -ne $fixedBounds) { throw 'Position or size changed while locked.' }
     }
     Switch-CardLock
-    Invoke-CardMouse 'OnMouseDown' 140 20
-    Move-CardPointer 150 10
-    Invoke-CardMouse 'OnMouseUp' 150 10
+    if (!$card.Region.IsVisible(2,2) -or !$card.Region.IsVisible((Get-CardBox 'Cover').Location) -or
+        $card.Region.IsVisible(140,20)) { throw 'Unlock did not restrict dragging to the cover and corners.' }
+    $dragPoint = (Get-CardBox 'Cover').Location
+    Invoke-CardMouse 'OnMouseDown' ($dragPoint.X + 12) ($dragPoint.Y + 12)
+    Move-CardPointer ($dragPoint.X + 22) ($dragPoint.Y + 2)
+    Invoke-CardMouse 'OnMouseUp' ($dragPoint.X + 22) ($dragPoint.Y + 2)
     if ($card.Location -eq $fixedBounds.Location) { throw 'Unlock did not allow movement.' }
     $beforeResize = $card.Bounds
     Invoke-CardMouse 'OnMouseDown' ($card.Width - 2) ($card.Height - 2)
@@ -257,14 +260,40 @@ try {
     $doc.Lines.Add([MusicBar.LyricLine]::new(10,'[Interlude]'))
     $doc.Lines.Add([MusicBar.LyricLine]::new(20,'風の音を聞く'))
     $doc.Translation = "[00:00.00]Walk along the shore until the distant lighthouse comes into view`n[00:20.00]听风声"
-    $controller.Document = $doc
     $updateLine = $controller.GetType().GetMethod('UpdateLine',$flags)
     function Show-LyricPosition([double]$seconds) {
         $track.PositionSeconds = $seconds
         $updateLine.Invoke($controller,@())
         $renderCard.Invoke($card,@($false))
     }
+    $intro = New-Object MusicBar.LyricDocument
+    $intro.Lines.Add([MusicBar.LyricLine]::new(12,'First sung line'))
+    $controller.Document = $intro
+    Show-LyricPosition 2
+    $introBottom = $card.Bottom
+    $introButton = $card.PointToScreen((Get-CardBox 'Play').Location)
+    $introCover = $card.PointToScreen((Get-CardBox 'Cover').Location)
+    if ($card.Height -ge $settings.DesktopCardHeight -or !(Get-CardBox 'Original').IsEmpty) { throw 'Intro reserved room for a placeholder.' }
+    Save-CardPreview 'desktop-intro'
+    Show-LyricPosition 13
+    if ((Get-CardBox 'Original').IsEmpty -or $card.Bottom -ne $introBottom -or $card.PointToScreen((Get-CardBox 'Play').Location) -ne $introButton -or
+        $card.PointToScreen((Get-CardBox 'Cover').Location) -ne $introCover) {
+        throw 'First lyric moved the transport controls or failed to expand.'
+    }
+    $singleLine = Get-CardBox 'Original'
+    if (!(Get-CardBox 'Translation').IsEmpty -or (Get-CardBox 'Cover').Top - $singleLine.Bottom -gt 16) {
+        throw 'A song without translation reserved an empty line above playback.'
+    }
+    Save-CardPreview 'desktop-single'
+    $controller.Document = $doc
     Show-LyricPosition 1
+    $bilingualLine = Get-CardBox 'Original'
+    if ((Get-CardBox 'Translation').IsEmpty -or $bilingualLine.Top -ge $singleLine.Top) { throw 'Bilingual layout did not expand.' }
+    $settings.DesktopCardTranslation = $false
+    $renderCard.Invoke($card,@($false))
+    if ((Get-CardBox 'Original') -ne $singleLine -or !(Get-CardBox 'Translation').IsEmpty -or
+        $card.PointToScreen((Get-CardBox 'Play').Location) -ne $introButton) { throw 'Hiding the translation left a gap or moved playback.' }
+    $settings.DesktopCardTranslation = $true
     $settings.DesktopCardAutoLock = $true
     $settings.DesktopCardAutoLockSeconds = 1
     $cardType.GetMethod('ApplySettings',$flags).Invoke($card, @())
@@ -280,7 +309,63 @@ try {
     $firstTranslation = Get-CardField 'previousTranslationX'
     $firstSung = Get-CardField 'previousOriginalSung'
     $firstTranslatedSung = Get-CardField 'previousTranslationSung'
+    $visual = Get-CardField 'desktopVisual'
+    if (!$visual.Visible -or $visual.Bounds -ne $card.Bounds -or !$card.Region.IsVisible((Get-CardBox 'LockBadge').Location) -or
+        $card.Region.IsVisible((Get-CardBox 'Cover').Location) -or $card.Region.IsVisible(2,2) -or
+        $card.Region.IsVisible((Get-CardBox 'Original').Location) -or $card.Region.IsVisible((Get-CardBox 'Title').Location) -or
+        $card.Region.IsVisible([int]($card.Width / 2),[int]($card.Height / 2))) { throw 'Locked native input region overlaps the desktop.' }
+    $glassAlpha = (Get-CardField 'surface').GetPixel(32,(Get-CardBox 'Translation').Top).A
+    if ($glassAlpha -lt 1 -or $glassAlpha -gt 36) { throw "Unexpected default glass opacity: $glassAlpha" }
+    $settings.DesktopCardBackgroundOpacity = 0
+    $renderCard.Invoke($card,@($false))
+    if ((Get-CardField 'surface').GetPixel(32,(Get-CardBox 'Translation').Top).A -ne 0) { throw 'Glass opacity did not reach zero.' }
+    $settings.DesktopCardBackgroundOpacity = 14
+    $renderCard.Invoke($card,@($false))
     Save-CardPreview 'desktop-start'
+
+    # Simulate a split wallpaper without changing any desktop settings. Check the painted glyphs,
+    # so a single average color across the entire card cannot accidentally pass.
+    $wallField = $cardType.GetField('wallpaper',$flags)
+    $savedWall = $wallField.GetValue($card)
+    $wallCtor = $wallField.FieldType.GetConstructor($flags,$null,[type[]]@([Drawing.Image],[string]),$null)
+    $screen = [Windows.Forms.Screen]::FromRectangle($card.Bounds).Bounds
+    $split = $card.Left + (Get-CardBox 'Favorite').Left - $screen.Left
+    $sample = [Drawing.Bitmap]::new($screen.Width,$screen.Height)
+    $paint = [Drawing.Graphics]::FromImage($sample)
+    function Measure-CardInk([string]$part) {
+        $box = Get-CardBox $part
+        $pixels = Get-CardField 'surface'
+        $maximum = 0
+        for ($y = $box.Top; $y -lt $box.Bottom; $y++) {
+            for ($x = $box.Left; $x -lt $box.Right; $x++) {
+                $pixel = $pixels.GetPixel($x,$y)
+                if ($pixel.A -ge 240) { $maximum = [Math]::Max($maximum,[int]$pixel.R) }
+            }
+        }
+        return $maximum
+    }
+    try {
+        foreach ($brightLeft in $true,$false) {
+            $paint.Clear($(if ($brightLeft) { [Drawing.Color]::Black } else { [Drawing.Color]::White }))
+            $brush = if ($brightLeft) { [Drawing.Brushes]::White } else { [Drawing.Brushes]::Black }
+            $paint.FillRectangle($brush,0,0,$split,$sample.Height)
+            $paint.Flush()
+            $wallField.SetValue($card,$wallCtor.Invoke(@($sample,'2')))
+            $cardType.GetField('sampledBounds',$flags).SetValue($card,[Drawing.Rectangle]::Empty)
+            $renderCard.Invoke($card,@($false))
+            $titleInk = Measure-CardInk 'Title'
+            $buttonInk = Measure-CardInk 'Play'
+            if (!$titleInk -or !$buttonInk -or ($titleInk -lt 128) -ne $brightLeft -or ($buttonInk -gt 128) -ne $brightLeft) {
+                throw "Local contrast failed: brightLeft=$brightLeft title=$titleInk button=$buttonInk"
+            }
+        }
+    } finally {
+        $paint.Dispose()
+        $sample.Dispose()
+        $wallField.SetValue($card,$savedWall)
+        $cardType.GetField('sampledBounds',$flags).SetValue($card,[Drawing.Rectangle]::Empty)
+        $renderCard.Invoke($card,@($false))
+    }
     Show-LyricPosition 6
     if ((Get-CardField 'previousOriginalX') -le $firstX -or (Get-CardField 'previousTranslationX') -le $firstTranslation -or
         (Get-CardField 'previousOriginalSung') -le $firstSung -or (Get-CardField 'previousTranslationSung') -le $firstTranslatedSung) {
@@ -309,17 +394,103 @@ try {
     $settings.DesktopCardShowBackground = $false
     Show-LyricPosition 23
     Save-CardPreview 'desktop-transparent'
+
+    # Exercise the actual settings controls without changing the user's configuration.
+    $desktopInputs = @($pages[3].Controls[0].Controls | ForEach-Object { $_.Controls })
+    $showCover = $desktopInputs | Where-Object AccessibleName -eq '专辑封面'
+    $matchWall = $desktopInputs | Where-Object AccessibleName -eq '壁纸配色'
+    $coverSlider = ($desktopInputs | Where-Object AccessibleName -eq '封面不透明度').Controls[0]
+    $playerSlider = ($desktopInputs | Where-Object AccessibleName -eq '播放栏不透明度').Controls[0]
+    if (!$showCover.Checked -or !$matchWall.Checked -or $coverSlider.Value -ne 85 -or $playerSlider.Value -ne 100) {
+        throw 'Cover and player settings are missing or have incorrect defaults.'
+    }
+    if ($PreviewDirectory) {
+        $nav[3].PerformClick()
+        $pages[3].Controls[0].ScrollControlIntoView($playerSlider.Parent)
+        [Windows.Forms.Application]::DoEvents()
+        $grid = $showCover.Parent
+        $image = [Drawing.Bitmap]::new($grid.Width,$grid.Height)
+        try {
+            $grid.DrawToBitmap($image,$grid.ClientRectangle)
+            $image.Save((Join-Path $PreviewDirectory 'desktop-settings.png'))
+        } finally { $image.Dispose() }
+        $nav[0].PerformClick()
+    }
+    $album = [Drawing.Bitmap]::new(64,64)
+    $brush = [Drawing.Graphics]::FromImage($album)
+    $brush.Clear([Drawing.Color]::FromArgb(225,122,43))
+    $brush.Dispose()
+    $cardType.GetMethod('SetArtwork',$flags).Invoke($card,@($album))
+    $art = Get-CardBox 'Cover'
+    $lyricBox = Get-CardBox 'Original'
+    $lane = Get-CardBox 'Progress'
+    $artX = $art.Left + 15
+    $artY = $art.Top + 15
+    $coverSlider.Value = 50
+    $matchWall.Checked = $false
+    $renderCard.Invoke($card,@($false))
+    $untinted = (Get-CardField 'surface').GetPixel($artX,$artY)
+    if ([Math]::Abs($untinted.A - 128) -gt 2 -or [Math]::Abs($untinted.R - 225) -gt 3) {
+        throw "Unexpected alpha or color on the unmodified cover: $untinted"
+    }
+    $cardType.GetField('coverTint',$flags).SetValue($card,[Drawing.Color]::Blue)
+    $matchWall.Checked = $true
+    $renderCard.Invoke($card,@($false))
+    $tinted = (Get-CardField 'surface').GetPixel($artX,$artY)
+    if ($tinted.B -le $untinted.B -or $tinted.A -ne $untinted.A -or $album.GetPixel(15,15).B -ne 43) {
+        throw 'Wallpaper tint failed, changed opacity or altered the original album bitmap.'
+    }
+    $showCover.Checked = $false
+    $renderCard.Invoke($card,@($false))
+    if (!(Get-CardBox 'Cover').IsEmpty -or (Get-CardBox 'Original').Width -le $lyricBox.Width -or
+        (Get-CardBox 'Progress').Width -le $lane.Width -or $card.Region.IsVisible($artX,$art.Bottom - 5) -or
+        !$card.Region.IsVisible((Get-CardBox 'LockBadge').Location) -or $coverSlider.Enabled) {
+        throw 'Hiding the cover left an empty column, stale input region or missing lock.'
+    }
+    Switch-CardLock
+    $grip = Get-CardBox 'MoveTarget'
+    $gripX = $grip.Left + 7
+    $gripY = $grip.Top + 7
+    if (!$card.Region.IsVisible($gripX,$gripY) -or $card.Region.IsVisible((Get-CardBox 'Title').Location)) {
+        throw 'The move grip does not have an independent input region.'
+    }
+    Invoke-CardMouse 'OnMouseDown' $gripX $gripY
+    if (!(Get-CardField 'dragging')) { throw 'Hidden artwork disabled card movement.' }
+    Invoke-CardMouse 'OnMouseUp' $gripX $gripY
+    Switch-CardLock
+    $showCover.Checked = $true
+    $renderCard.Invoke($card,@($false))
+    if ((Get-CardBox 'Cover') -ne $art -or !$coverSlider.Enabled -or $coverSlider.Value -ne 50) { throw 'Restoring the cover lost opacity.' }
+    $coverSlider.Value = 0
+    $renderCard.Invoke($card,@($false))
+    if ($showCover.Checked -or !(Get-CardBox 'Cover').IsEmpty -or !$coverSlider.Enabled) { throw 'Zero opacity left artwork visible or trapped the slider.' }
+    $showCover.Checked = $true
+    if ($coverSlider.Value -ne 85) { throw 'Switch could not restore a zero-opacity cover.' }
+    $playerSlider.Value = 50
+    $renderCard.Invoke($card,@($false))
+    $railAlpha = (Get-CardField 'surface').GetPixel($lane.Left + 12,$lane.Top + 1).A
+    if ([Math]::Abs($railAlpha - 128) -gt 3 -or !$card.Region.IsVisible($lane.Location)) {
+        throw "Playback opacity should fade the assembled controls once: $railAlpha"
+    }
+    $playerSlider.Value = 0
+    $renderCard.Invoke($card,@($false))
+    if ($card.Region.IsVisible((Get-CardBox 'Play').Location) -or $card.Region.IsVisible($lane.Location) -or
+        (Get-CardField 'surface').GetPixel($lane.Left + 12,$lane.Top + 1).A -ne 0) { throw 'Hidden playback controls remained visible or interactive.' }
+    $playerSlider.Value = 100
+    $renderCard.Invoke($card,@($false))
+    if (!$card.Region.IsVisible((Get-CardBox 'Play').Location)) { throw 'Playback did not restore its input region.' }
+    'Cover checks passed: visibility, opacity, tint, layout, move grip, playback hit testing and restoration.'
     $track.IsPlaying = $false
     $renderCard.Invoke($card,@($false))
-    if (!(Get-CardField 'desktopSuppressed') -or !(Get-CardField 'coverHit').IsEmpty) { throw 'Paused desktop remained interactive.' }
+    if (!(Get-CardField 'desktopSuppressed') -or !(Get-CardField 'lockHit').IsEmpty -or $visual.Visible -or $null -ne $card.Region) { throw 'Paused desktop remained interactive.' }
     $track.IsPlaying = $true
     Show-LyricPosition 24
-    if ((Get-CardField 'desktopSuppressed') -or (Get-CardField 'coverHit').IsEmpty -or !(Get-CardField 'locked')) { throw 'Resuming lost the locked desktop card.' }
+    if ((Get-CardField 'desktopSuppressed') -or (Get-CardField 'lockHit').IsEmpty -or !(Get-CardField 'locked') -or !$visual.Visible -or !$card.Region.IsVisible((Get-CardBox 'Play').Location)) { throw 'Resuming lost the locked desktop card.' }
     $controller.Document = $null
     $settings.DesktopCardShowBackground = $true
     $settings.InterfaceMode = 'auto'
     Show-LyricPosition 0
-    'Desktop checks passed: compact resize, lock, mouse hit-testing, transparent controls, bilingual scrolling, seek, interlude, pause and resume.'
+    'Desktop checks passed: intro, single line, compact resize, lock, native input region, glass opacity, local contrast, transparent controls, bilingual scrolling, seek, interlude, pause and resume.'
 
     $cardType.GetField('readingArtwork',$flags).SetValue($card, $true)
     $nextCommands = $cardType.GetField('nextCommands',$flags)
@@ -348,7 +519,12 @@ try {
         $anchor = [Drawing.Rectangle]::new(25, [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom - 30, 30, 30)
         $paused = New-Object MusicBar.MusicSnapshot
         $paused.Player = $track.Player; $paused.Title = $track.Title; $paused.Artist = $track.Artist
+        $coverSlider.Value = 0
+        $playerSlider.Value = 0
         $togglePopup.Invoke($popup, @($anchor, $null))
+        $popupLayout = $cardType.GetMethod('GetLayout',$flags).Invoke($popup,@())
+        if ($popupLayout.GetType().GetField('Cover',$flags).GetValue($popupLayout).IsEmpty -or
+            !$cardType.GetProperty('ShowPlayback',$flags).GetValue($popup,$null)) { throw 'Desktop visibility settings affected the taskbar popup.' }
         $applySnapshot.Invoke($controller, @($paused.PSObject.BaseObject, [DateTime]::UtcNow))
         $updateCover.Invoke($form, @($null, [EventArgs]::Empty))
         $updateCard.Invoke($popup, @($null, [EventArgs]::Empty))

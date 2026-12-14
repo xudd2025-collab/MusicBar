@@ -559,6 +559,9 @@ namespace MusicBar
             var desktop = SettingsGrid("桌面歌词卡片");
             desktopEnabled = Theme.Check("在桌面显示歌词和播放控件", s.DesktopCardEnabled);
             var desktopBackground = Theme.Check("显示玻璃底板", s.DesktopCardShowBackground);
+            var glassOpacity = OpacitySlider("底板不透明度", s.DesktopCardBackgroundOpacity,
+                value => s.DesktopCardBackgroundOpacity = value);
+            glassOpacity.Enabled = desktopBackground.Checked;
             var desktopAutoLock = Theme.Check("闲置", s.DesktopCardAutoLock);
             desktopAutoLock.AccessibleName = "启用桌面卡片自动锁定";
             desktopAutoLock.Margin = new Padding(0, 1, 8, 0);
@@ -578,6 +581,7 @@ namespace MusicBar
                 if (updating) return;
                 s.DesktopCardEnabled = desktopEnabled.Checked;
                 s.DesktopCardShowBackground = desktopBackground.Checked;
+                glassOpacity.Enabled = desktopBackground.Checked;
                 s.DesktopCardAutoLock = desktopAutoLock.Checked;
                 s.DesktopCardAutoLockSeconds = (int)desktopLockSeconds.Value;
                 desktopLockSeconds.Enabled = desktopAutoLock.Checked;
@@ -593,11 +597,12 @@ namespace MusicBar
             desktopTranslation.CheckedChanged += desktopChanged;
             desktopTopMost.CheckedChanged += desktopChanged;
             AddSetting(desktop, "桌面显示", desktopEnabled, "独立于任务栏歌词，随白天、夜晚或自动主题切换。");
-            AddSetting(desktop, "自动锁定", desktopLockOptions, "双击封面可锁定或解锁移动和缩放。锁定后仍可控制播放、收藏和进度。");
+            AddSetting(desktop, "自动锁定", desktopLockOptions, "点小锁切换。解锁后拖封面或六点手柄移动，拖四角缩放。");
             AddSetting(desktop, "桌面译文", desktopTranslation, "有配套译文时随当前原文更新，锁定后也显示。");
             AddSetting(desktop, "置顶", desktopTopMost, "关闭后，歌词卡片留在桌面上，其他窗口可以遮住它。");
             AddDesktopAppearance(desktop);
-            AddSetting(desktop, "卡片背景", desktopBackground, "关闭后保留封面、双语歌词和播放控件，壁纸直接透出。");
+            AddSetting(desktop, "卡片背景", desktopBackground, "歌词区可以右键桌面、框选和拖放文件。");
+            AddSetting(desktop, "底板不透明度", glassOpacity, "数值越低，壁纸越清晰。设为 0% 可完全透出壁纸。");
             page.Controls.Add(desktop);
         }
 
@@ -619,8 +624,27 @@ namespace MusicBar
         {
             var settings = controller.Settings;
             desktopAppearanceTimer.Tick += delegate { SaveDesktopAppearance(); };
-            AddSetting(desktop, "封面不透明度", OpacitySlider("封面不透明度", settings.DesktopCardCoverOpacity,
-                value => settings.DesktopCardCoverOpacity = value), "0% 隐藏封面，可双击音符锁定或解锁位置。");
+            var cover = Theme.Check("显示专辑封面", settings.DesktopCardShowCover);
+            var coverOpacity = OpacitySlider("封面不透明度", settings.DesktopCardCoverOpacity,
+                value => settings.DesktopCardCoverOpacity = value, cover);
+            cover.CheckedChanged += delegate
+            {
+                if (updating) return;
+                settings.DesktopCardShowCover = cover.Checked;
+                DesktopAppearanceChanged();
+            };
+            var wallpaperColors = Theme.Check("跟随壁纸配色", settings.DesktopCardWallpaperColors);
+            wallpaperColors.CheckedChanged += delegate
+            {
+                if (updating) return;
+                settings.DesktopCardWallpaperColors = wallpaperColors.Checked;
+                DesktopAppearanceChanged();
+            };
+            AddSetting(desktop, "专辑封面", cover, "关闭后自动扩展歌词和播放栏，保留小锁。仅影响桌面。");
+            AddSetting(desktop, "封面不透明度", coverOpacity, "调低可透出壁纸。调到 0% 会收起封面。");
+            AddSetting(desktop, "壁纸配色", wallpaperColors, "封面和播放栏融入所在位置的壁纸颜色，保留自定义歌词色。");
+            AddSetting(desktop, "播放栏不透明度", OpacitySlider("播放栏不透明度", settings.DesktopCardPlaybackOpacity,
+                value => settings.DesktopCardPlaybackOpacity = value), "调节歌名、歌手、按钮和进度条。0% 时可直接操作桌面。");
             AddSetting(desktop, "歌词不透明度", OpacitySlider("歌词不透明度", settings.DesktopCardLyricOpacity,
                 value => settings.DesktopCardLyricOpacity = value), "同时调整原文、译文和描边的可见度。");
 
@@ -700,7 +724,7 @@ namespace MusicBar
             AddSetting(desktop, "桌面自定义颜色", colors, "可分别从色板选色或输入色值。");
         }
 
-        private Control OpacitySlider(string name, int initial, Action<int> change)
+        private Control OpacitySlider(string name, int initial, Action<int> change, CheckBox visibility = null)
         {
             var row = new Panel { Width = 270, Height = 36, BackColor = Color.Transparent };
             var slider = new TrackBar { Width = 210, Height = 36, AutoSize = false, Minimum = 0, Maximum = 100,
@@ -711,14 +735,28 @@ namespace MusicBar
             slider.ValueChanged += delegate
             {
                 percent.Text = slider.Value + "%";
-                if (!updating) { change(slider.Value); DesktopAppearanceChanged(); }
+                if (updating) return;
+                change(slider.Value);
+                if (visibility != null) visibility.Checked = slider.Value > 0;
+                DesktopAppearanceChanged();
             };
+            if (visibility != null)
+            {
+                // Keep the slider usable at zero, including during a continuous drag.
+                slider.Enabled = visibility.Checked || initial == 0;
+                visibility.CheckedChanged += delegate
+                {
+                    if (visibility.Checked && slider.Value == 0) slider.Value = AppSettings.DefaultDesktopCardCoverOpacity;
+                    slider.Enabled = visibility.Checked || slider.Value == 0;
+                };
+            }
             row.Controls.AddRange(new Control[] { slider, percent });
             return row;
         }
 
         private void DesktopAppearanceChanged()
         {
+            desktopCard.RefreshAppearance();
             desktopAppearanceTimer.Stop();
             desktopAppearanceTimer.Start();
         }
