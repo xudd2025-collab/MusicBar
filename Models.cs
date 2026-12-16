@@ -224,6 +224,8 @@ namespace MusicBar
         [DataMember] public int DesktopCardFontSize = 28, DesktopCardTranslationFontSize = 22;
         [DataMember] public string DesktopCardFont = DefaultDesktopCardFont, DesktopCardTranslationFont = "";
         [DataMember] public string DesktopCardLyricColor = "", DesktopCardTranslationColor = "";
+        [DataMember] public string DesktopCardGradientEndColor = "", DesktopCardTranslationGradientEndColor = "";
+        [DataMember] public string DesktopCardColorMode = "inherit";
         [DataMember] public bool OnlineLyrics = true;
         [DataMember] public bool AutoCheckUpdates = true;
         [DataMember] public bool HideWhenPaused = true;
@@ -303,6 +305,7 @@ namespace MusicBar
             DesktopCardPlaybackOpacity = DesktopCardLyricOpacity = 100;
             DesktopCardFontSize = 28;
             DesktopCardTranslationFontSize = 22;
+            DesktopCardColorMode = "inherit";
             LongLineScroll = true;
             LyricBrightness = 115;
             TranslationColor = "";
@@ -345,6 +348,9 @@ namespace MusicBar
             DesktopCardTranslationFont = (DesktopCardTranslationFont ?? "").Trim();
             if (!ValidColor(DesktopCardLyricColor)) DesktopCardLyricColor = "";
             if (!ValidColor(DesktopCardTranslationColor)) DesktopCardTranslationColor = "";
+            if (DesktopCardLyricColor == "" || !ValidColor(DesktopCardGradientEndColor)) DesktopCardGradientEndColor = "";
+            if (DesktopCardTranslationColor == "" || !ValidColor(DesktopCardTranslationGradientEndColor)) DesktopCardTranslationGradientEndColor = "";
+            if (DesktopCardColorMode != "solid" && DesktopCardColorMode != "gradient") DesktopCardColorMode = "inherit";
             MaxCharactersPerLine = Math.Max(0, Math.Min(200, MaxCharactersPerLine));
             HorizontalOffset = Math.Max(-20000, Math.Min(20000, HorizontalOffset));
             VerticalOffset = Math.Max(-2000, Math.Min(2000, VerticalOffset));
@@ -394,6 +400,10 @@ namespace MusicBar
         internal const int DefaultDesktopCardAutoLockSeconds = 10, MinimumDesktopCardAutoLockSeconds = 1, MaximumDesktopCardAutoLockSeconds = 300;
         internal const int DefaultTaskbarPauseHideSeconds = 3, MaximumTaskbarPauseHideSeconds = 300;
         internal const string DefaultDesktopCardFont = "Microsoft YaHei UI";
+        internal bool DesktopCardGradient
+        {
+            get { return (DesktopCardColorMode == "inherit" ? ColorMode : DesktopCardColorMode) == "gradient"; }
+        }
         internal Color DesktopCardInk(bool translation, bool light)
         {
             string value = translation ? DesktopCardTranslationColor : DesktopCardLyricColor;

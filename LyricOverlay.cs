@@ -584,7 +584,8 @@ namespace MusicBar
         {
             bool changed = _showSongCover != visible;
             _showSongCover = visible;
-            if (_songCover.SetArtwork(visible ? artwork : null) || changed)
+            _songCover.SetArtwork(visible ? artwork : null);
+            if (changed)
             {
                 _dirty = true;
                 RefreshOverlay();
@@ -1429,14 +1430,16 @@ namespace MusicBar
                 }
             }
 
-            internal bool SetArtwork(Bitmap image)
+            internal void SetArtwork(Bitmap image)
             {
-                if (source == image) return false;
-                source = image;
+                if (source == image) return;
+                var copy = image == null ? null : new Bitmap(image);
                 if (artwork != null) artwork.Dispose();
-                artwork = image == null ? null : new Bitmap(image);
+                source = image;
+                artwork = copy;
                 dirty = true;
-                return true;
+                // An album change doesn't require new lyrics, a layout pass or mouse input.
+                if (Visible) Redraw();
             }
 
             internal void Present(Rectangle bounds)
@@ -1492,6 +1495,14 @@ namespace MusicBar
             {
                 if (Width < 14 || Height < 14) return;
                 using (var surface = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
+                {
+                    PaintCover(surface);
+                    dirty = !OverlayNative.PresentLayeredWindow(Handle, surface, Location);
+                }
+            }
+
+            private void PaintCover(Bitmap surface)
+            {
                 using (var graphics = Graphics.FromImage(surface))
                 {
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1521,7 +1532,6 @@ namespace MusicBar
                         graphics.Restore(saved);
                         graphics.DrawPath(border, rounded);
                     }
-                    dirty = !OverlayNative.PresentLayeredWindow(Handle, surface, Location);
                 }
             }
 

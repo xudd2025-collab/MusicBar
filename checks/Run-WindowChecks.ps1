@@ -6,10 +6,22 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (!$ExecutablePath) { $ExecutablePath = Join-Path $root 'release\MusicBar.exe' }
 [void][Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $ExecutablePath).Path)
 [Windows.Forms.Application]::EnableVisualStyles()
+# Treat exceptions from timer ticks and posted callbacks as test failures, not interactive dialogs.
+[Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException)
+$script:windowErrors = [Collections.Generic.List[Exception]]::new()
+$onWindowError = [Threading.ThreadExceptionEventHandler]{ param($sender,$eventArgs)
+    $script:windowErrors.Add($eventArgs.Exception)
+    [Console]::Error.WriteLine($eventArgs.Exception.ToString())
+}
+[Windows.Forms.Application]::add_ThreadException($onWindowError)
+[Windows.Forms.Control]::CheckForIllegalCrossThreadCalls = $true
 [MusicBar.Theme]::SetDaylight($false)
 $settings = New-Object MusicBar.AppSettings
 $settings.HideTaskbarIcon = $true; $settings.EnableHotkey = $false; $settings.AutoCheckUpdates = $false
 $settings.OverlayEnabled = $false; $settings.AuthorNoticeShown = $true
+# Simulate an older build with a selected desktop palette but no saved endpoints.
+$settings.ColorMode = 'gradient'
+$settings.DesktopCardLyricColor = '#52C8F5'; $settings.DesktopCardTranslationColor = '#9DEAFF'
 $testDir = Join-Path ([IO.Path]::GetTempPath()) ('MusicBar-window-' + [guid]::NewGuid().ToString('N'))
 $store = New-Object MusicBar.SettingsStore($testDir)
 $controller = New-Object MusicBar.LyricController($settings, $store)
@@ -17,6 +29,8 @@ $overlay = New-Object MusicBar.LyricOverlay
 $flags = [Reflection.BindingFlags]'NonPublic, Instance'
 try {
     $form = New-Object MusicBar.MainForm($controller, $overlay, $true)
+    if ($settings.DesktopCardGradientEndColor -ne '#F45DAB' -or $settings.DesktopCardTranslationGradientEndColor -ne '#FFB1D5' -or
+        $settings.DesktopCardColorMode -ne 'inherit') { throw 'Existing desktop palette lost its gradient on upgrade.' }
     $form.StartPosition = 'Manual'; $form.Location = New-Object Drawing.Point(-32000,-32000)
     $form.Show(); [Windows.Forms.Application]::DoEvents()
     if ($form.Visible) { throw 'Autostart did not hide the settings window.' }
@@ -81,6 +95,16 @@ try {
     if (($lyrics -join '|') -ne (($settings.TextColor, $settings.ActiveColor, $settings.ColorMode) -join '|')) { throw 'Theme switch altered lyric colors.' }
     $type.GetField('versionButton',$flags).GetValue($form).PerformClick()
     if (-not $pages[5].Visible) { throw 'Header version button did not select Updates.' }
+    $header = $type.GetField('updateVersion',$flags).GetValue($form)
+    $kernelVersion = [MusicBar.MainForm].Assembly.GetName().Version.ToString(4)
+    if (!$header.Text.Contains("内核版本 $kernelVersion") -or $header.Text.Contains('构建')) { throw 'Update page omitted the full application version.' }
+    if ($PreviewDirectory) {
+        $image = [Drawing.Bitmap]::new($header.Parent.Width,$header.Parent.Height)
+        try {
+            $header.Parent.DrawToBitmap($image,$header.Parent.ClientRectangle)
+            $image.Save((Join-Path $PreviewDirectory 'version.png'))
+        } finally { $image.Dispose() }
+    }
     $releaseCard = $pages[5].Controls[0].Controls | Where-Object {
         $_.Controls | Where-Object AccessibleName -like '本次版本更新*'
     }
@@ -104,13 +128,42 @@ try {
     $form.Close(); if ($form.Visible -or $tray.Visible) { throw 'Close did not return to hidden tray mode.' }
     [void]$type.GetMethod('ToggleWindow',$flags).Invoke($form, @()); if (-not $form.ShowInTaskbar -or -not $form.Visible) { throw 'Second restore failed.' }
 
+    $overview = @($pages[0].Controls[0].Controls | ForEach-Object { $_.Controls })
+    $quickDesktop = $overview | Where-Object AccessibleName -eq '桌面歌词'
+    $quickCover = $overview | Where-Object AccessibleName -eq '桌面封面'
+    $desktopInputs = @($pages[3].Controls[0].Controls | ForEach-Object { $_.Controls })
+    $desktopPalette = $desktopInputs | Where-Object AccessibleName -eq '桌面配色库'
+    $nav[3].PerformClick()
+    $desktopPalette.Controls[1].PerformClick()
+    if ($settings.DesktopCardLyricColor -or $settings.DesktopCardTranslationColor -or $settings.DesktopCardGradientEndColor -or
+        $settings.DesktopCardTranslationGradientEndColor) { throw 'Reset left desktop palette colors behind.' }
+    $nav[0].PerformClick()
+    $desktopEnabled = $desktopInputs | Where-Object AccessibleName -eq '桌面显示'
+    $showCover = $desktopInputs | Where-Object AccessibleName -eq '专辑封面'
+    if (!$quickDesktop.Visible -or !$quickCover.Visible -or $quickDesktop.Checked -or $quickCover.Enabled -or
+        !$quickCover.Checked -or $quickDesktop.Bounds.IntersectsWith($quickCover.Bounds) -or
+        !$quickCover.Parent.ClientRectangle.Contains($quickCover.Bounds)) { throw 'Incorrect overview switches or layout.' }
+    $quickDesktop.Checked = $true
+    if (!$quickCover.Enabled -or !$desktopEnabled.Checked -or !$store.Load().DesktopCardEnabled) { throw 'Overview did not enable desktop lyrics.' }
+    $desktopEnabled.Checked = $false
+    if ($quickDesktop.Checked -or $quickCover.Enabled -or !$quickCover.Checked) { throw 'Disabling the card lost the cover preference.' }
+    $desktopEnabled.Checked = $true
+    if (!$quickDesktop.Checked -or !$quickCover.Enabled) { throw 'Placement did not restore the overview controls.' }
+    if ($PreviewDirectory) {
+        $image = [Drawing.Bitmap]::new($quickCover.Parent.Width,$quickCover.Parent.Height)
+        try {
+            $quickCover.Parent.DrawToBitmap($image,$quickCover.Parent.ClientRectangle)
+            $image.Save((Join-Path $PreviewDirectory 'overview-switches.png'))
+        } finally { $image.Dispose() }
+    }
+
     $track = New-Object MusicBar.MusicSnapshot
     $track.Player = 'NetEase'; $track.Title = 'Card interaction check'; $track.Artist = 'MusicBar'
     $track.IsPlaying = $true; $track.HasTimeline = $true; $track.InterpolateTimeline = $false; $track.DurationSeconds = 120
     $controller.Snapshot = $track
     $card = $type.GetField('desktopCard',$flags).GetValue($form)
     $cardType = $card.GetType()
-    $settings.DesktopCardEnabled = $true; $settings.DesktopCardAutoLock = $false
+    $settings.DesktopCardAutoLock = $false
     $cardType.GetMethod('ResetTrack',$flags).Invoke($card, @($track.PlaybackKey))
     $cardType.GetMethod('ApplySettings',$flags).Invoke($card, @())
     $commands = $cardType.GetField('commands',$flags)
@@ -395,9 +448,108 @@ try {
     Show-LyricPosition 23
     Save-CardPreview 'desktop-transparent'
 
+    # Inspect actual glyph pixels on short lines. Stretching the gradient over the viewport
+    # instead of the lyric would never reach the right-hand color.
+    function Test-DesktopGradient($line, [string]$layer, [int]$startRed, [int]$endRed) {
+        $pixels = $line.GetType().GetField($layer,$flags).GetValue($line)
+        if (!$pixels) { throw "Missing lyric layer $layer" }
+        $left = $pixels.Width; $right = -1
+        $firstRed = $lastRed = -1
+        for ($y=0; $y -lt $pixels.Height; $y++) {
+            for ($x=0; $x -lt $pixels.Width; $x++) {
+                $pixel = $pixels.GetPixel($x,$y)
+                if ($pixel.A -lt 255) { continue }
+                if ($x -lt $left) { $left = $x; $firstRed = $pixel.R }
+                if ($x -gt $right) { $right = $x; $lastRed = $pixel.R }
+            }
+        }
+        if ($right -le $left -or [Math]::Abs($firstRed - $startRed) -gt 25 -or [Math]::Abs($lastRed - $endRed) -gt 25) {
+            throw "Incorrect $layer gradient. Expected red $startRed to $endRed, observed $firstRed to $lastRed."
+        }
+    }
+    $dialog = $type.GetMethod('CreateDesktopPaletteDialog',$flags).Invoke($form,@())
+    try {
+        $dialog.StartPosition = 'Manual'; $dialog.Location = [Drawing.Point]::new(-32000,-32000)
+        $dialog.Show(); [Windows.Forms.Application]::DoEvents()
+        $modes = $dialog.Controls | Where-Object { $_ -is [Windows.Forms.FlowLayoutPanel] }
+        $tiles = ($dialog.Controls | Where-Object Dock -eq 'Fill').Controls[0]
+        $candy = $tiles.Controls | Where-Object Text -eq '彩虹糖'
+        $preview = $candy.GetType().GetField('Gradient',$flags)
+        if ($tiles.Controls.Count -ne 32 -or !$preview.GetValue($candy)) { throw 'Inherited gradient not shown in desktop library.' }
+        $paletteField = $candy.GetType().GetField('Palette',$flags)
+        $paletteType = $paletteField.FieldType
+        $purple = $paletteField.GetValue(($tiles.Controls | Where-Object Text -eq '紫雾星河'))
+        $upgrade = $paletteType.GetMethod('RestoreDesktopEndpoints',[Reflection.BindingFlags]'NonPublic,Static')
+        foreach ($tile in $tiles.Controls) {
+            $preset = $paletteField.GetValue($tile)
+            $old = New-Object MusicBar.AppSettings
+            $old.DesktopCardLyricColor = $paletteType.GetField('Start',$flags).GetValue($preset)
+            $old.DesktopCardTranslationColor = $paletteType.GetField('TranslationStart',$flags).GetValue($preset)
+            $upgrade.Invoke($null,@($old.PSObject.BaseObject))
+            if ($old.DesktopCardGradientEndColor -ne $paletteType.GetField('End',$flags).GetValue($preset) -or
+                $old.DesktopCardTranslationGradientEndColor -ne $paletteType.GetField('TranslationEnd',$flags).GetValue($preset)) {
+                throw "Incorrect desktop palette upgrade for $($tile.Text)"
+            }
+        }
+        ($modes.Controls | Where-Object Text -eq '纯色').PerformClick()
+        if ($preview.GetValue($candy) -or $settings.ColorMode -ne 'gradient') { throw 'Desktop mode changed taskbar colors or failed to switch.' }
+        ($modes.Controls | Where-Object Text -eq '跟随歌词外观').PerformClick()
+        if (!$preview.GetValue($candy)) { throw 'Cannot resume following the main palette mode.' }
+        ($modes.Controls | Where-Object Text -eq '渐变').PerformClick()
+        if ($PreviewDirectory) {
+            $image = [Drawing.Bitmap]::new($dialog.Width,$dialog.Height)
+            try {
+                $dialog.DrawToBitmap($image,[Drawing.Rectangle]::new(0,0,$image.Width,$image.Height))
+                $image.Save((Join-Path $PreviewDirectory 'desktop-palette.png'))
+            } finally { $image.Dispose() }
+        }
+        $candy.PerformClick()
+        if ($dialog.DialogResult -ne 'OK') { throw 'Desktop palette selection failed.' }
+    } finally { $dialog.Dispose() }
+    $type.GetMethod('SaveDesktopAppearance',$flags).Invoke($form,@())
+    $savedPalette = $store.Load()
+    if ($savedPalette.DesktopCardColorMode -ne 'gradient' -or $savedPalette.DesktopCardLyricColor -ne '#52C8F5' -or
+        $savedPalette.DesktopCardGradientEndColor -ne '#F45DAB' -or $savedPalette.DesktopCardTranslationColor -ne '#9DEAFF' -or
+        $savedPalette.DesktopCardTranslationGradientEndColor -ne '#FFB1D5') { throw 'Desktop palette did not save both pairs of colors.' }
+    $settings.LongLineScroll = $false
+    $settings.KaraokeEnabled = $false
+    Show-LyricPosition 23
+    Test-DesktopGradient $row 'strip' 82 244
+    Test-DesktopGradient $translated 'strip' 157 255
+    Save-CardPreview 'desktop-gradient'
+    $settings.DesktopCardColorMode = 'solid'
+    Show-LyricPosition 23
+    Test-DesktopGradient $row 'strip' 82 82
+    Test-DesktopGradient $translated 'strip' 157 157
+    $settings.DesktopCardColorMode = 'inherit'
+    $settings.KaraokeEnabled = $settings.LongLineScroll = $true
+    Show-LyricPosition 23
+    Test-DesktopGradient $row 'highlightStrip' 82 244
+    Test-DesktopGradient $translated 'highlightStrip' 157 255
+    Show-LyricPosition 6
+    Test-DesktopGradient $row 'highlightStrip' 82 244
+    Test-DesktopGradient $translated 'highlightStrip' 157 255
+    # The interlude keeps the fully sung gradient, even with the desktop cover off.
+    $demo = New-Object MusicBar.LyricDocument
+    $demo.Lines.Add([MusicBar.LyricLine]::new(0,'风从海面吹来'))
+    $demo.Lines.Add([MusicBar.LyricLine]::new(10,'[Interlude]'))
+    $demo.Translation = '[00:00.00]A breeze from the sea'
+    $controller.Document = $demo
+    $testTitle = $track.Title
+    $track.Title = '配色预览 · 紫雾星河'
+    $settings.DesktopCardShowCover = $false
+    $paletteType.GetMethod('ApplyDesktop',$flags).Invoke($purple,@($settings.PSObject.BaseObject))
+    Show-LyricPosition 11
+    Test-DesktopGradient $row 'highlightStrip' 192 255
+    if ((Get-CardField 'previousOriginalSung') -lt 120 -or !(Get-CardBox 'Cover').IsEmpty) { throw 'Hidden-cover interlude lost the full gradient.' }
+    Save-CardPreview 'desktop-purple'
+    $settings.DesktopCardShowCover = $true
+    $track.Title = $testTitle
+    $controller.Document = $doc
+    Show-LyricPosition 23
+    'Desktop palette checks passed: upgrade, preview, mode selection, persistence, bilingual gradients, scrolling and karaoke.'
+
     # Exercise the actual settings controls without changing the user's configuration.
-    $desktopInputs = @($pages[3].Controls[0].Controls | ForEach-Object { $_.Controls })
-    $showCover = $desktopInputs | Where-Object AccessibleName -eq '专辑封面'
     $matchWall = $desktopInputs | Where-Object AccessibleName -eq '壁纸配色'
     $coverSlider = ($desktopInputs | Where-Object AccessibleName -eq '封面不透明度').Controls[0]
     $playerSlider = ($desktopInputs | Where-Object AccessibleName -eq '播放栏不透明度').Controls[0]
@@ -440,8 +592,12 @@ try {
     if ($tinted.B -le $untinted.B -or $tinted.A -ne $untinted.A -or $album.GetPixel(15,15).B -ne 43) {
         throw 'Wallpaper tint failed, changed opacity or altered the original album bitmap.'
     }
-    $showCover.Checked = $false
-    $renderCard.Invoke($card,@($false))
+    $quickCover.Checked = $false
+    Start-Sleep -Milliseconds 350
+    [Windows.Forms.Application]::DoEvents()
+    $saved = $store.Load()
+    if ($showCover.Checked -or $saved.DesktopCardShowCover -or $saved.DesktopCardCoverOpacity -ne 50 -or
+        !$saved.DesktopCardEnabled -or !(Get-CardField 'locked')) { throw 'Overview did not save just the desktop cover preference.' }
     if (!(Get-CardBox 'Cover').IsEmpty -or (Get-CardBox 'Original').Width -le $lyricBox.Width -or
         (Get-CardBox 'Progress').Width -le $lane.Width -or $card.Region.IsVisible($artX,$art.Bottom - 5) -or
         !$card.Region.IsVisible((Get-CardBox 'LockBadge').Location) -or $coverSlider.Enabled) {
@@ -460,12 +616,22 @@ try {
     Switch-CardLock
     $showCover.Checked = $true
     $renderCard.Invoke($card,@($false))
-    if ((Get-CardBox 'Cover') -ne $art -or !$coverSlider.Enabled -or $coverSlider.Value -ne 50) { throw 'Restoring the cover lost opacity.' }
+    if (!$quickCover.Checked -or (Get-CardBox 'Cover') -ne $art -or !$coverSlider.Enabled -or $coverSlider.Value -ne 50) { throw 'Restoring the cover lost opacity.' }
     $coverSlider.Value = 0
     $renderCard.Invoke($card,@($false))
-    if ($showCover.Checked -or !(Get-CardBox 'Cover').IsEmpty -or !$coverSlider.Enabled) { throw 'Zero opacity left artwork visible or trapped the slider.' }
-    $showCover.Checked = $true
-    if ($coverSlider.Value -ne 85) { throw 'Switch could not restore a zero-opacity cover.' }
+    if ($showCover.Checked -or $quickCover.Checked -or !(Get-CardBox 'Cover').IsEmpty -or !$coverSlider.Enabled) { throw 'Zero opacity left artwork visible or trapped the slider.' }
+    $quickCover.Checked = $true
+    if (!$showCover.Checked -or $coverSlider.Value -ne 85 -or (Get-CardBox 'Cover') -ne $art) { throw 'Overview could not restore a zero-opacity cover.' }
+    # Exercise background wallpaper work while the overview repeatedly changes the card layout.
+    $refreshWallpaper = $cardType.GetMethod('RefreshWallpaper',$flags)
+    for ($i=0; $i -lt 24; $i++) {
+        if (($i % 8) -eq 0) { $refreshWallpaper.Invoke($card,@()) }
+        $quickCover.Checked = ($i % 2) -eq 1
+        $renderCard.Invoke($card,@($true))
+        [Windows.Forms.Application]::DoEvents()
+        if ($showCover.Checked -ne $quickCover.Checked -or (Get-CardBox 'Cover').IsEmpty -eq $quickCover.Checked -or
+            !(Get-CardField 'locked') -or $coverSlider.Value -ne 85) { throw "Cover switch failed at iteration $i." }
+    }
     $playerSlider.Value = 50
     $renderCard.Invoke($card,@($false))
     $railAlpha = (Get-CardField 'surface').GetPixel($lane.Left + 12,$lane.Top + 1).A
@@ -492,11 +658,26 @@ try {
     Show-LyricPosition 0
     'Desktop checks passed: intro, single line, compact resize, lock, native input region, glass opacity, local contrast, transparent controls, bilingual scrolling, seek, interlude, pause and resume.'
 
-    $cardType.GetField('readingArtwork',$flags).SetValue($card, $true)
+    $script:artworkReads = [Collections.Generic.List[object]]::new()
+    $readArtwork = [Func[MusicBar.MusicSnapshot,bool,Threading.CancellationToken,Threading.Tasks.Task[Drawing.Bitmap]]]{
+        param($song,$localOnly,$token)
+        $pending = [Threading.Tasks.TaskCompletionSource[Drawing.Bitmap]]::new()
+        $script:artworkReads.Add([pscustomobject]@{ Title=$song.Title; Local=$localOnly; Token=$token; Pending=$pending })
+        return $pending.Task
+    }
+    $cardType.GetField('readArtwork',$flags).SetValue($card,$readArtwork)
+    $cardType.GetMethod('ResetTrack',$flags).Invoke($card,@($track.PlaybackKey))
+    $cardType.GetField('nextFrame',$flags).SetValue($card,[long]0)
     $nextCommands = $cardType.GetField('nextCommands',$flags)
     $nextCommands.SetValue($card, [long]0)
     $cardType.GetMethod('OnPlaybackFrame',$flags).Invoke($card, @($null, [EventArgs]::Empty))
-    if ($nextCommands.GetValue($card) -eq 0) { throw 'A pending cover still prevented the playback controls from refreshing.' }
+    if ($nextCommands.GetValue($card) -eq 0 -or $script:artworkReads.Count -ne 1) { throw 'A pending cover still prevented the playback controls from refreshing.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while (((Get-CardField 'readingCommands') -or (Get-CardField 'readingFavorite')) -and [DateTime]::UtcNow -lt $deadline) {
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 10
+    }
+    if ((Get-CardField 'readingCommands') -or (Get-CardField 'readingFavorite')) { throw 'Playback callbacks did not finish on the card thread.' }
 
     $pauseControl = @($pages[3].Controls[0].Controls | ForEach-Object {
         $_.Controls | Where-Object AccessibleName -eq '任务栏暂停等待（秒）'
@@ -561,9 +742,75 @@ try {
         $updateCard.Invoke($popup, @($null, [EventArgs]::Empty))
         if ($popup.Visible -or $coverShown.GetValue($overlay)) { throw 'Disconnect did not clear the pause display.' }
     } finally { $popup.Dispose() }
-    'Window checks passed: F1 restore, navigation, update notes, themes, and card playback feedback.'
+    # Deliver thumbnails out of order without a real player, mouse clicks or lyric changes.
+    $desktopEnabled.Checked = $false
+    $icon = $overlay.GetType().GetField('_songCover',$flags).GetValue($overlay)
+    $iconImage = $icon.GetType().GetField('artwork',$flags)
+    $iconDirty = $icon.GetType().GetField('dirty',$flags)
+    $icon.GetType().GetMethod('Present',$flags).Invoke($icon,@([Drawing.Rectangle]::new(-32000,-32000,40,40)))
+    function Send-AlbumFrame([string]$title,[int]$duration) {
+        $sample = New-Object MusicBar.MusicSnapshot
+        $sample.Player = 'QQMusic'; $sample.Title = $title; $sample.Artist = 'Test'
+        $sample.DurationSeconds = $duration; $sample.HasTimeline = $duration -gt 0; $sample.IsPlaying = $true
+        $controller.Snapshot = $sample
+        $cardType.GetField('nextFrame',$flags).SetValue($card,[long]0)
+        $updateCard.Invoke($card,@($null,[EventArgs]::Empty))
+        $updateCover.Invoke($form,@($null,[EventArgs]::Empty))
+    }
+    function Complete-AlbumRead([int]$index,[Drawing.Color]$color) {
+        $artwork = [Drawing.Bitmap]::new(20,20)
+        $graphics = [Drawing.Graphics]::FromImage($artwork)
+        try { $graphics.Clear($color) } finally { $graphics.Dispose() }
+        $script:artworkReads[$index].Pending.SetResult($artwork)
+        [Windows.Forms.Application]::DoEvents()
+    }
+    function Assert-AlbumColor([Drawing.Color]$expected) {
+        $current = $iconImage.GetValue($icon)
+        if (!$current -or $current.GetPixel(5,5).ToArgb() -ne $expected.ToArgb() -or ($icon.Visible -and $iconDirty.GetValue($icon))) {
+            throw "Taskbar thumbnail did not automatically redraw to $expected."
+        }
+    }
+    Send-AlbumFrame 'A' 0
+    if (!$script:artworkReads[0].Token.IsCancellationRequested) { throw 'Song change did not cancel previous artwork.' }
+    Complete-AlbumRead 1 ([Drawing.Color]::Red)
+    Assert-AlbumColor ([Drawing.Color]::Red)
+    Send-AlbumFrame 'A' 240
+    Complete-AlbumRead 2 ([Drawing.Color]::Blue)
+    Assert-AlbumColor ([Drawing.Color]::Blue)
+    Complete-AlbumRead 0 ([Drawing.Color]::Yellow)
+    Assert-AlbumColor ([Drawing.Color]::Blue)
+    Send-AlbumFrame 'B' 210
+    $script:artworkReads[3].Pending.SetResult($null)
+    [Windows.Forms.Application]::DoEvents()
+    if ($iconImage.GetValue($icon)) { throw 'Previous album survived a missing thumbnail.' }
+    Start-Sleep -Milliseconds 550
+    Send-AlbumFrame 'B' 210
+    Complete-AlbumRead 4 ([Drawing.Color]::Green)
+    Assert-AlbumColor ([Drawing.Color]::Green)
+    Send-AlbumFrame 'C' 195
+    Complete-AlbumRead 5 ([Drawing.Color]::Green)
+    Start-Sleep -Milliseconds 550
+    Send-AlbumFrame 'C' 195
+    Complete-AlbumRead 6 ([Drawing.Color]::Purple)
+    Assert-AlbumColor ([Drawing.Color]::Purple)
+    if (!$script:artworkReads[4].Local -or !$script:artworkReads[6].Local -or $card.Visible) {
+        throw 'Automatic thumbnail verification used the network or required the desktop card.'
+    }
+    Send-AlbumFrame 'D' 180
+    Send-AlbumFrame 'E' 180
+    Send-AlbumFrame 'D' 180
+    Complete-AlbumRead 7 ([Drawing.Color]::Red)
+    if ($iconImage.GetValue($icon)) { throw 'Obsolete request survived a rapid return to the same song.' }
+    Complete-AlbumRead 9 ([Drawing.Color]::Orange)
+    Complete-AlbumRead 8 ([Drawing.Color]::Blue)
+    Assert-AlbumColor ([Drawing.Color]::Orange)
+    'Taskbar artwork checks passed: late timeline, empty thumbnail, stale thumbnail, delayed responses, rapid switching and hidden desktop.'
+    [Windows.Forms.Application]::DoEvents()
+    if ($script:windowErrors.Count) { throw $script:windowErrors[0] }
+    'Window checks passed: F1 restore, navigation, update notes, themes, overview switches and card playback feedback.'
 } finally {
     if ($form) { $form.Dispose() }; $overlay.Dispose(); $controller.Dispose()
+    [Windows.Forms.Application]::remove_ThreadException($onWindowError)
     $resolved = [IO.Path]::GetFullPath($testDir)
     if ([IO.Path]::GetDirectoryName($resolved) -eq ([IO.Path]::GetTempPath()).TrimEnd('\') -and [IO.Path]::GetFileName($resolved) -match '^MusicBar-window-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $resolved)) { Remove-Item -LiteralPath $resolved -Recurse -Force }
 }

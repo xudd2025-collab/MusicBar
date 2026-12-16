@@ -32,7 +32,7 @@ namespace MusicBar
         private DateTime neteaseStartDeadline;
         private bool verifyingNetEaseStart;
         private CheckBox qqSwitch, neteaseSwitch, bodianSwitch, overlaySwitch, onlineSwitch, positionLock;
-        private CheckBox desktopEnabled;
+        private CheckBox desktopEnabled, overviewDesktop, overviewCover;
         private readonly System.Windows.Forms.Timer desktopAppearanceTimer = new System.Windows.Forms.Timer { Interval = 300 };
         private readonly List<string> installedFontNames = new List<string>();
         private ComboBox preferred, lyricSource, positionAlignment;
@@ -106,6 +106,7 @@ namespace MusicBar
         {
             this.controller = controller;
             this.overlay = overlay;
+            LyricPalette.RestoreDesktopEndpoints(controller.Settings);
             desktopCard = new DesktopLyricCard(controller);
             appHotkey = new AppHotkey(ToggleWindow);
             RefreshTheme(DateTime.Now);
@@ -145,15 +146,7 @@ namespace MusicBar
             };
             overlay.SongCoverClicked += delegate
             {
-                if (taskbarPopup == null)
-                {
-                    taskbarPopup = new DesktopLyricCard(controller, true);
-                    taskbarPopup.ArtworkLoaded += delegate(string key, Bitmap image)
-                    {
-                        desktopCard.UseArtwork(key, image);
-                        PlaybackFrameChanged(this, EventArgs.Empty);
-                    };
-                }
+                if (taskbarPopup == null) taskbarPopup = new DesktopLyricCard(controller, true);
                 taskbarPopup.ToggleTaskbarPopup(overlay.SongCoverBounds, desktopCard.CurrentArtwork);
             };
             overlay.ExitRequested += delegate { ExitApplication(); };
@@ -394,7 +387,12 @@ namespace MusicBar
             sleeve.SetBounds(16, 16, 150, 150); now.Controls.Add(sleeve);
             refreshTrackArtwork = delegate { artwork.Visible = Theme.IsGlass; sleeve.Visible = !Theme.IsGlass; };
             refreshTrackArtwork();
-            var label = Theme.Label("当前曲目", 9, Theme.Muted); label.SetBounds(190, 12, 240, 23); now.Controls.Add(label);
+            var label = Theme.Label("当前曲目", 9, Theme.Muted); label.SetBounds(190, 12, 160, 23); now.Controls.Add(label);
+            overviewDesktop = OverviewSwitch(now, "桌面歌词", 478, controller.Settings.DesktopCardEnabled);
+            overviewCover = OverviewSwitch(now, "桌面封面", 608, controller.Settings.DesktopCardShowCover);
+            overviewCover.AccessibleDescription = "显示或隐藏桌面歌词的专辑图片，保留歌词和播放控件。";
+            overviewCover.Enabled = overviewDesktop.Checked;
+            overviewDesktop.CheckedChanged += delegate { overviewCover.Enabled = overviewDesktop.Checked; };
             songTitle = Theme.Label("", 23, Theme.Text); songTitle.AutoEllipsis = true; songTitle.Font = Theme.Font(23, FontStyle.Bold); songTitle.SetBounds(188, 35, 540, 42); songTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songTitle);
             songArtist = Theme.Label("", 10, Theme.Muted); songArtist.AutoEllipsis = true; songArtist.SetBounds(190, 77, 538, 26); songArtist.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(songArtist);
             var rule = new Panel { BackColor = Theme.Border }; rule.SetBounds(190, 110, 538, 1); rule.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(rule);
@@ -426,6 +424,24 @@ namespace MusicBar
             positionBar.Controls.Add(left); positionBar.Controls.Add(right); positionBar.Controls.Add(moveHint); page.Controls.Add(positionBar);
             connectionHint = Theme.Label("等待连接", 9, Theme.Muted); connectionHint.Height = 42; connectionHint.TextAlign = ContentAlignment.TopLeft; connectionHint.Margin = new Padding(0); page.Controls.Add(connectionHint);
         }
+        private static CheckBox OverviewSwitch(Panel card, string text, int left, bool value)
+        {
+            var toggle = Theme.Check(text, value);
+            toggle.AccessibleName = text;
+            toggle.AutoSize = false;
+            toggle.SetBounds(left, 7, 120, 28);
+            toggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            card.Controls.Add(toggle);
+            return toggle;
+        }
+
+        private static void LinkOverviewSwitch(CheckBox shortcut, CheckBox setting)
+        {
+            // Keep the settings page responsible for applying and saving changes.
+            shortcut.CheckedChanged += delegate { setting.Checked = shortcut.Checked; };
+            setting.CheckedChanged += delegate { shortcut.Checked = setting.Checked; };
+        }
+
         private Panel PluginCard(MusicPlayer player, out CheckBox toggle, out Label status)
         {
             var card = Theme.Card(); card.Width = 300; card.Dock = DockStyle.Fill; card.Margin = new Padding(player == MusicPlayer.QQMusic ? 0 : 5, 0, player == MusicPlayer.Bodian ? 0 : 5, 0);
@@ -591,6 +607,7 @@ namespace MusicBar
                 desktopCard.ApplySettings();
             };
             desktopEnabled.CheckedChanged += desktopChanged;
+            LinkOverviewSwitch(overviewDesktop, desktopEnabled);
             desktopBackground.CheckedChanged += desktopChanged;
             desktopAutoLock.CheckedChanged += desktopChanged;
             desktopLockSeconds.ValueChanged += desktopChanged;
@@ -633,6 +650,7 @@ namespace MusicBar
                 settings.DesktopCardShowCover = cover.Checked;
                 DesktopAppearanceChanged();
             };
+            LinkOverviewSwitch(overviewCover, cover);
             var wallpaperColors = Theme.Check("跟随壁纸配色", settings.DesktopCardWallpaperColors);
             wallpaperColors.CheckedChanged += delegate
             {
@@ -679,49 +697,85 @@ namespace MusicBar
             palettes.Controls.AddRange(new Control[] { palette, automatic });
             var colors = new FlowLayoutPanel { Width = 270, Height = 40, WrapContents = false };
             var originalColor = ColorButton("原文颜色", () => settings.DesktopCardInk(false, Theme.IsDaylight),
-                value => settings.DesktopCardLyricColor = value, DesktopAppearanceChanged);
+                value => settings.DesktopCardLyricColor = settings.DesktopCardGradientEndColor = value, DesktopAppearanceChanged);
             var translationColor = ColorButton("译文颜色", () => settings.DesktopCardInk(true, Theme.IsDaylight),
-                value => settings.DesktopCardTranslationColor = value, DesktopAppearanceChanged);
+                value => settings.DesktopCardTranslationColor = settings.DesktopCardTranslationGradientEndColor = value, DesktopAppearanceChanged);
             colors.Controls.AddRange(new Control[] { originalColor, translationColor });
             palette.Click += delegate
             {
-                using (var dialog = new Form { Text = "桌面歌词配色库", StartPosition = FormStartPosition.CenterParent,
-                    ShowInTaskbar = false, MinimizeBox = false, ClientSize = new Size(610, 520), MinimumSize = new Size(495, 300),
-                    BackColor = Theme.Surface, AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi })
-                {
-                    var swatches = new List<LyricPaletteButton>();
-                    var tiles = CreatePaletteTiles(swatches, choice =>
-                    {
-                        settings.DesktopCardLyricColor = choice.Start;
-                        settings.DesktopCardTranslationColor = choice.TranslationStart;
-                        dialog.DialogResult = DialogResult.OK;
-                    });
-                    foreach (var swatch in swatches) swatch.Selected =
-                        string.Equals(swatch.Palette.Start, settings.DesktopCardLyricColor, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(swatch.Palette.TranslationStart, settings.DesktopCardTranslationColor, StringComparison.OrdinalIgnoreCase);
-                    var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(8) };
-                    tiles.Dock = DockStyle.Top;
-                    scroll.Controls.Add(tiles);
-                    dialog.Controls.Add(scroll);
-                    dialog.HandleCreated += delegate { Theme.ApplyWindowFrame(dialog.Handle); };
-                    Theme.BindWindow(dialog);
+                using (var dialog = CreateDesktopPaletteDialog())
                     if (dialog.ShowDialog(this) == DialogResult.OK)
                     {
                         SetColorSample(originalColor, settings.DesktopCardInk(false, Theme.IsDaylight));
                         SetColorSample(translationColor, settings.DesktopCardInk(true, Theme.IsDaylight));
-                        DesktopAppearanceChanged();
                     }
-                }
             };
             automatic.Click += delegate
             {
                 settings.DesktopCardLyricColor = settings.DesktopCardTranslationColor = "";
+                settings.DesktopCardGradientEndColor = settings.DesktopCardTranslationGradientEndColor = "";
                 SetColorSample(originalColor, settings.DesktopCardInk(false, Theme.IsDaylight));
                 SetColorSample(translationColor, settings.DesktopCardInk(true, Theme.IsDaylight));
                 DesktopAppearanceChanged();
             };
-            AddSetting(desktop, "桌面配色库", palettes, "应用一套原文和译文配色，或恢复白天、夜晚自动配色。");
-            AddSetting(desktop, "桌面自定义颜色", colors, "可分别从色板选色或输入色值。");
+            AddSetting(desktop, "桌面配色库", palettes, "打开配色库可切换纯色或渐变，同时设置原文和译文。");
+            AddSetting(desktop, "桌面自定义颜色", colors, "单独选色或输入色值，将对应一行改为纯色。");
+        }
+
+        private Form CreateDesktopPaletteDialog()
+        {
+            var settings = controller.Settings;
+            var dialog = new Form { Text = "桌面歌词配色库", StartPosition = FormStartPosition.CenterParent,
+                ShowInTaskbar = false, MinimizeBox = false, ClientSize = new Size(610, 572), MinimumSize = new Size(495, 300),
+                BackColor = Theme.Surface, AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi };
+            var modes = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 52, WrapContents = false, Padding = new Padding(12, 12, 0, 0) };
+            var follow = Theme.Button("跟随歌词外观", false);
+            var solid = Theme.Button("纯色", false);
+            var gradient = Theme.Button("渐变", false);
+            follow.Size = new Size(130, 34);
+            solid.Size = gradient.Size = new Size(84, 34);
+            var hint = Theme.Label("", 9, Theme.Muted);
+            hint.Size = new Size(130, 34);
+            hint.Margin = new Padding(2, 0, 0, 0);
+            modes.Controls.AddRange(new Control[] { follow, solid, gradient, hint });
+            var swatches = new List<LyricPaletteButton>();
+            var tiles = CreatePaletteTiles(swatches, choice =>
+            {
+                choice.ApplyDesktop(settings);
+                DesktopAppearanceChanged();
+                dialog.DialogResult = DialogResult.OK;
+            });
+            Action refresh = delegate
+            {
+                SetPaletteModeButton(follow, settings.DesktopCardColorMode == "inherit");
+                SetPaletteModeButton(solid, settings.DesktopCardColorMode == "solid");
+                SetPaletteModeButton(gradient, settings.DesktopCardColorMode == "gradient");
+                hint.Text = settings.DesktopCardGradient ? "渐变 · 点击配色应用" : "纯色 · 点击配色应用";
+                foreach (var swatch in swatches)
+                {
+                    swatch.Gradient = settings.DesktopCardGradient;
+                    swatch.Selected = swatch.Palette.MatchesDesktop(settings);
+                    swatch.Invalidate();
+                }
+            };
+            Action<string> change = mode =>
+            {
+                settings.DesktopCardColorMode = mode;
+                refresh();
+                DesktopAppearanceChanged();
+            };
+            follow.Click += delegate { change("inherit"); };
+            solid.Click += delegate { change("solid"); };
+            gradient.Click += delegate { change("gradient"); };
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(8) };
+            tiles.Dock = DockStyle.Top;
+            scroll.Controls.Add(tiles);
+            dialog.Controls.Add(scroll);
+            dialog.Controls.Add(modes);
+            dialog.HandleCreated += delegate { Theme.ApplyWindowFrame(dialog.Handle); };
+            Theme.BindWindow(dialog, refresh);
+            refresh();
+            return dialog;
         }
 
         private Control OpacitySlider(string name, int initial, Action<int> change, CheckBox visibility = null)
@@ -816,6 +870,13 @@ namespace MusicBar
             more.Click += delegate { expanded = !expanded; sizeLibrary(); };
             card.Controls.Add(tiles); card.Controls.Add(more); sizeLibrary(); return card;
         }
+        private static void SetPaletteModeButton(Button button, bool selected)
+        {
+            button.BackColor = selected ? Theme.AccentSurface : Theme.Input;
+            button.ForeColor = selected ? Theme.Accent : Theme.Muted;
+            button.FlatAppearance.BorderColor = selected ? Theme.Accent : Theme.Border;
+            button.Invalidate();
+        }
         private void SyncPaletteControls()
         {
             bool gradient = controller.Settings.ColorMode == "gradient";
@@ -826,13 +887,8 @@ namespace MusicBar
             }
             if (solidPaletteButton != null)
             {
-                solidPaletteButton.BackColor = gradient ? Theme.Input : Theme.AccentSurface;
-                solidPaletteButton.ForeColor = gradient ? Theme.Muted : Theme.Accent;
-                solidPaletteButton.FlatAppearance.BorderColor = gradient ? Theme.Border : Theme.Accent;
-                gradientPaletteButton.BackColor = gradient ? Theme.AccentSurface : Theme.Input;
-                gradientPaletteButton.ForeColor = gradient ? Theme.Accent : Theme.Muted;
-                gradientPaletteButton.FlatAppearance.BorderColor = gradient ? Theme.Accent : Theme.Border;
-                solidPaletteButton.Invalidate(); gradientPaletteButton.Invalidate();
+                SetPaletteModeButton(solidPaletteButton, !gradient);
+                SetPaletteModeButton(gradientPaletteButton, gradient);
             }
             if (originalGradientEnd != null) originalGradientEnd.Enabled = gradient;
             if (translatedGradientEnd != null) translatedGradientEnd.Enabled = gradient;
@@ -1271,9 +1327,8 @@ namespace MusicBar
                 updateNavigationButton.Invalidate();
             }
             versionButton.AccessibleDescription = available ? "发现更新 " + latest.DisplayVersion : "点击查看软件更新";
-            int build = AppUpdateService.InstalledPackageVersion.Revision;
-            updateVersion.Text = "当前版本 " + AppUpdateService.VersionLabel + (build > 0 ? "（构建 " + build + "）" : "") +
-                (available ? "    →    " + latest.DisplayVersion : "");
+            updateVersion.Text = "当前版本 " + AppUpdateService.FormatVersion(AppUpdateService.InstalledPackageVersion) +
+                (available ? "    →    v" + latest.PackageVersion.ToString(4) : "");
             updateStatus.Text = updateService.Status;
             nextReleaseCard.Visible = available;
             if (available && (displayedUpdateNotes == null || displayedUpdateNotes != latest.Notes))

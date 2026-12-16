@@ -117,24 +117,25 @@ namespace MusicBar
             });
         }
 
-        internal Task<Bitmap> ReadDesktopArtworkAsync(MusicSnapshot track, LyricRepository catalog)
+        internal Task<Bitmap> ReadDesktopArtworkAsync(MusicSnapshot track, LyricRepository catalog, bool sessionOnly, CancellationToken token)
         {
             return Task.Run(async delegate
             {
                 try
                 {
                     var match = await MatchDesktopSessionAsync(track).ConfigureAwait(false);
-                    if (match != null && match.Properties.Thumbnail != null)
+                    if (!token.IsCancellationRequested && match != null && match.Properties.Thumbnail != null)
                     {
                         var artwork = await ReadDesktopArtworkAsync(match.Properties.Thumbnail).ConfigureAwait(false);
                         if (artwork != null) return artwork;
                     }
                 }
                 catch { /* Some players do not supply an SMTC thumbnail. */ }
-                if (_disposed) return null;
+                // Timed rechecks should only sample the local player, not repeat a catalog search.
+                if (sessionOnly || _disposed || token.IsCancellationRequested) return null;
                 try
                 {
-                    using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
+                    using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, token))
                     {
                         deadline.CancelAfter(4500);
                         var artwork = await DownloadDesktopArtworkAsync(track.Player, track.DesktopArtworkUrl, deadline.Token).ConfigureAwait(false);

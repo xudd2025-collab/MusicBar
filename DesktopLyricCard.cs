@@ -4,12 +4,29 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using CancellationToken = System.Threading.CancellationToken;
+using CancellationTokenSource = System.Threading.CancellationTokenSource;
 
 namespace MusicBar
 {
     internal sealed class DesktopLyricCard : Form
     {
+        // Some hosts dispatch async continuations to the thread pool. The hidden card
+        // also supplies taskbar artwork before it has a window handle of its own.
+        private sealed class CardThread : System.Runtime.CompilerServices.INotifyCompletion
+        {
+            private readonly int owner = Environment.CurrentManagedThreadId;
+            private readonly WindowsFormsSynchronizationContext context = new WindowsFormsSynchronizationContext();
+
+            public CardThread GetAwaiter() { return this; }
+            public bool IsCompleted { get { return Environment.CurrentManagedThreadId == owner; } }
+            public void OnCompleted(Action continuation) { context.Post(state => continuation(), null); }
+            public void GetResult() { }
+        }
+
+        private readonly CardThread cardThread = new CardThread();
         private readonly LyricController controller;
         private readonly bool taskbarPopup;
         private AppSettings Settings { get { return controller.Settings; } }
@@ -46,7 +63,7 @@ namespace MusicBar
         private float previousTransportMotion;
         private bool previousSeeking, previousPlaybackPending;
         private Corner dragCorner;
-        private bool locked, dragging, condensed, positionDirty, autoLock, readingCommands, readingArtwork, sending;
+        private bool locked, dragging, condensed, positionDirty, autoLock, readingCommands, sending;
         private bool desktopSuppressed;
         private DesktopVisual desktopVisual;
         private bool inputLocked, inputHasCover, inputHasPlayback;
@@ -60,6 +77,12 @@ namespace MusicBar
         private int visibilityRevision;
         private long nextFrame, nextCommands, nextArtwork, nextFavoriteCheck;
         private string trackKey = "", artworkUrl = "";
+        private readonly Func<MusicSnapshot, bool, CancellationToken, Task<Bitmap>> readArtwork;
+        private CancellationTokenSource artworkRequest;
+        private static readonly int[] ArtworkRetryDelays = { 450, 1200, 3000, 8000 };
+        private int artworkChecks;
+        private bool artworkTimed;
+        private long nextArtworkLookup;
         private Bitmap artwork;
         private Color artworkTint;
         private DesktopMediaCommand commands;
@@ -92,6 +115,8 @@ namespace MusicBar
         {
             this.controller = controller;
             this.taskbarPopup = taskbarPopup;
+            readArtwork = (track, sessionOnly, token) => controller.Reader.ReadDesktopArtworkAsync(
+                track, Settings.OnlineLyrics ? controller.Repository : null, sessionOnly, token);
             Text = taskbarPopup ? "MusicBar 任务栏播放卡片" : "MusicBar 桌面歌词";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -151,7 +176,6 @@ namespace MusicBar
         {
             if (IsDisposed || taskbarPopup && !Visible || key != controller.Snapshot.PlaybackKey) return;
             if (trackKey != key) ResetTrack(key);
-            if (artwork != null) return;
             SetArtwork(new Bitmap(image));
             if (Visible && !interactionTimer.Enabled) Render(false);
         }
@@ -256,6 +280,7 @@ namespace MusicBar
         {
             int revision = ++wallpaperRevision;
             var picture = await System.Threading.Tasks.Task.Run(() => DesktopWallpaper.Load());
+            await cardThread;
             if (IsDisposed || !Visible || revision != wallpaperRevision) return;
             wallpaper = picture;
             sampledBounds = Rectangle.Empty;
@@ -308,20 +333,15 @@ namespace MusicBar
                 return;
             }
             long elapsed = frameClock.ElapsedMilliseconds;
-            if (elapsed < nextFrame) return;
+            var track = controller.Snapshot;
+            var key = track.HasTrack ? track.PlaybackKey : "";
+            if (elapsed < nextFrame && key == trackKey) return;
             bool interactive = seeking || animatedTransport != DesktopMediaCommand.None &&
                 elapsed - transportReleasedAt < TransportReleaseMilliseconds;
             bool followingLine = !taskbarPopup && Visible && (controller.ManualMode ? controller.ManualPlaying : controller.Snapshot.IsPlaying) &&
                 (Settings.LongLineScroll || Settings.KaraokeEnabled) && !controller.IsSongInfo;
             nextFrame = elapsed + (interactive || followingLine ? 32 : 75);
-            var track = controller.Snapshot;
-            var key = track.HasTrack ? track.PlaybackKey : "";
             if (key != trackKey) ResetTrack(key);
-            if (artwork == null && artworkUrl != track.DesktopArtworkUrl)
-            {
-                artworkUrl = track.DesktopArtworkUrl;
-                if (artworkUrl.Length > 0) nextArtwork = 0;
-            }
             if (Visible)
             {
                 if (!ShowSong && seeking) CancelSeek();
@@ -330,14 +350,17 @@ namespace MusicBar
             bool controlsVisible = Visible && ControlsInteractive && key.Length != 0;
             if (controlsVisible && !readingCommands && !sending && elapsed >= nextCommands)
                 RefreshCommandsAsync(track, key, elapsed);
-            if (key.Length != 0 && artwork == null && !readingArtwork && elapsed >= nextArtwork)
-                RefreshArtworkAsync(track, key, elapsed);
+            // The desktop card also feeds the taskbar, even when desktop artwork is hidden.
+            // The popup consumes the same images and never races a second request against it.
+            if (!taskbarPopup && key.Length != 0) UpdateArtwork(track, elapsed);
             if (controlsVisible && ShowSong && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
                 RefreshFavoriteAsync(track, key, elapsed);
         }
 
         private void ResetTrack(string key)
         {
+            ResetArtworkChecks();
+            artworkTimed = false;
             CancelSeek();
             seekPreviewUntil = 0;
             if (pressedTransport != DesktopMediaCommand.None) ReleaseTransport();
@@ -396,6 +419,7 @@ namespace MusicBar
             try
             {
                 var available = await controller.Reader.ReadDesktopCommandsAsync(track);
+                await cardThread;
                 if (IsDisposed || !Visible || revision != visibilityRevision || key != trackKey ||
                     key != controller.Snapshot.PlaybackKey || commands == available) return;
                 commands = available;
@@ -404,26 +428,66 @@ namespace MusicBar
             finally { readingCommands = false; }
         }
 
-        private async void RefreshArtworkAsync(MusicSnapshot track, string key, long elapsed)
+        private void ResetArtworkChecks()
         {
-            readingArtwork = true;
-            nextArtwork = elapsed + 30000;
-            int revision = visibilityRevision;
+            var previous = artworkRequest;
+            artworkRequest = null;
+            if (previous != null) previous.Cancel();
+            artworkChecks = 0;
+            nextArtwork = nextArtworkLookup = 0;
+        }
+
+        private void UpdateArtwork(MusicSnapshot track, long elapsed)
+        {
+            // QQ Music can publish the new title a full poll before the timeline and thumbnail.
+            bool newUrl = !string.IsNullOrEmpty(track.DesktopArtworkUrl) && artworkUrl != track.DesktopArtworkUrl;
+            bool timed = track.HasTimeline && track.DurationSeconds > 0;
+            if (newUrl || !artworkTimed && timed)
+            {
+                if (newUrl) artworkUrl = track.DesktopArtworkUrl;
+                artworkTimed |= timed;
+                ResetArtworkChecks();
+            }
+            if (artworkRequest != null || elapsed < nextArtwork) return;
+            bool sessionOnly = !newUrl && (artwork != null || elapsed < nextArtworkLookup ||
+                track.Player == MusicPlayer.QQMusic && !timed && artworkChecks == 0);
+            if (!sessionOnly) nextArtworkLookup = elapsed + 30000;
+            RefreshArtworkAsync(track, track.PlaybackKey, sessionOnly);
+        }
+
+        private async void RefreshArtworkAsync(MusicSnapshot track, string key, bool sessionOnly)
+        {
+            var request = new CancellationTokenSource();
+            artworkRequest = request;
             Bitmap image = null;
             try
             {
-                image = await controller.Reader.ReadDesktopArtworkAsync(track, Settings.OnlineLyrics ? controller.Repository : null);
-                if (image == null || IsDisposed || artwork != null || (!Visible && (taskbarPopup || !Settings.OverlayEnabled)) ||
-                    revision != visibilityRevision || key != trackKey || key != controller.Snapshot.PlaybackKey) return;
+                image = await readArtwork(track, sessionOnly, request.Token);
+                await cardThread;
+                if (image == null || IsDisposed || request != artworkRequest || (!Visible && !Settings.OverlayEnabled) ||
+                    key != trackKey || key != controller.Snapshot.PlaybackKey) return;
+                bool first = artwork == null;
+                Color previousTint = artworkTint;
                 SetArtwork(image);
                 image = null;
                 if (ArtworkLoaded != null) ArtworkLoaded(key, artwork);
+                if (first || previousTint != artworkTint)
+                    DiagnosticsLog.Write("专辑封面", MusicSnapshot.PlayerName(track.Player) +
+                        (first ? " 已加载" : " 已自动刷新") + " 复查次数=" + artworkChecks);
                 if (Visible && !interactionTimer.Enabled) Render(false);
             }
             finally
             {
                 if (image != null) image.Dispose();
-                readingArtwork = false;
+                if (request == artworkRequest)
+                {
+                    artworkRequest = null;
+                    // A successful early read can still contain the previous album.
+                    nextArtwork = artworkChecks < ArtworkRetryDelays.Length
+                        ? frameClock.ElapsedMilliseconds + ArtworkRetryDelays[artworkChecks++]
+                        : artwork == null ? frameClock.ElapsedMilliseconds + 30000 : long.MaxValue;
+                }
+                request.Dispose();
             }
         }
 
@@ -435,6 +499,7 @@ namespace MusicBar
             try
             {
                 var state = await controller.Reader.ReadDesktopFavoriteAsync(track);
+                await cardThread;
                 if (IsDisposed || !Visible || sending || revision != visibilityRevision || key != trackKey ||
                     key != controller.Snapshot.PlaybackKey || !state.HasValue || favoriteState == state.Value) return;
                 favoriteState = state.Value;
@@ -831,6 +896,7 @@ namespace MusicBar
                         if (choice != DialogResult.OK || IsDisposed || track.PlaybackKey != controller.Snapshot.PlaybackKey) return;
                     }
                     var state = await controller.Reader.ToggleDesktopFavoriteAsync(track, favorite);
+                    await cardThread;
                     if (revision == visibilityRevision && trackKey == track.PlaybackKey && trackKey == controller.Snapshot.PlaybackKey)
                         favoriteState = state;
                     nextFavoriteCheck = 0;
@@ -845,6 +911,7 @@ namespace MusicBar
                         Render(false);
                     }
                     bool accepted = await controller.Reader.SendDesktopCommandAsync(track, command, fraction);
+                    await cardThread;
                     if (playPause && requestedPlayback == command && track.PlaybackKey == trackKey)
                         requestedPlaybackUntil = accepted ? frameClock.ElapsedMilliseconds + 1000 : 0;
                     if (!accepted && command == DesktopMediaCommand.Seek && trackKey == track.PlaybackKey) seekPreviewUntil = 0;
@@ -1082,10 +1149,10 @@ namespace MusicBar
                 }
                 Region = controls;
                 using (var targets = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb))
-                using (var graphics = Graphics.FromImage(targets))
-                using (var hit = new SolidBrush(Color.FromArgb(1, Color.Black)))
                 {
-                    graphics.FillRegion(hit, controls);
+                    using (var graphics = Graphics.FromImage(targets))
+                    using (var hit = new SolidBrush(Color.FromArgb(1, Color.Black)))
+                        graphics.FillRegion(hit, controls);
                     if (!OverlayNative.PresentLayeredWindow(Handle, targets, bounds.Location))
                     {
                         HideDesktopVisual();
@@ -1145,20 +1212,31 @@ namespace MusicBar
                 ? Settings.DesktopCardTranslationFont : Settings.DesktopCardFont;
             bool custom = AppSettings.ValidColor(translated ? Settings.DesktopCardTranslationColor : Settings.DesktopCardLyricColor);
             Color ink = Settings.DesktopCardInk(translated, light);
+            string end = translated ? Settings.DesktopCardTranslationGradientEndColor : Settings.DesktopCardGradientEndColor;
+            Color gradientEnd = custom && Settings.DesktopCardGradient && AppSettings.ValidColor(end)
+                ? ColorTranslator.FromHtml(end) : Color.Empty;
             Color highlight = Color.Empty;
             if (Settings.KaraokeEnabled && timed)
             {
                 // Desktop palettes store the sung color. Give the unsung part its own ink.
                 highlight = custom ? ink : Settings.Brightened(translated ? Settings.TranslationHighlight : Settings.Highlight);
                 ink = light ? Color.FromArgb(37, 48, 65) : Settings.Brightened(translated ? Settings.TranslationForeground : Settings.Foreground);
-                if (light && ShowBackground && highlight.GetBrightness() > .5f)
-                    highlight = Blend(highlight, Color.FromArgb(0, 52, 98), .60f, 255);
+                if (light && ShowBackground)
+                {
+                    highlight = OnLightGlass(highlight);
+                    if (!gradientEnd.IsEmpty) gradientEnd = OnLightGlass(gradientEnd);
+                }
                 int distance = Math.Abs(ink.R - highlight.R) + Math.Abs(ink.G - highlight.G) + Math.Abs(ink.B - highlight.B);
                 if (distance < 72) ink = Blend(ink, light ? Color.White : Color.Black, .32f, 255);
             }
             bool thinGlass = !ShowBackground || Settings.DesktopCardBackgroundOpacity < 50;
             return row.Update(value, size, fontSize, family, ink, LyricHalo(ink, thinGlass, custom), Settings.DesktopCardLyricOpacity,
-                Settings.LongLineScroll, highlight, LyricHalo(highlight, thinGlass, custom));
+                Settings.LongLineScroll, highlight, LyricHalo(highlight, thinGlass, custom), gradientEnd);
+        }
+
+        private static Color OnLightGlass(Color color)
+        {
+            return color.GetBrightness() > .5f ? Blend(color, Color.FromArgb(0, 52, 98), .60f, 255) : color;
         }
 
         private static Color LyricHalo(Color ink, bool thinGlass, bool custom)
@@ -1579,6 +1657,7 @@ namespace MusicBar
             if (disposing && !IsDisposed)
             {
                 ++visibilityRevision;
+                ResetArtworkChecks();
                 EndDrag();
                 controller.PlaybackFrame -= OnPlaybackFrame;
                 lockTimer.Dispose();
@@ -1600,7 +1679,8 @@ namespace MusicBar
             private string value, family, text;
             private Size viewport;
             private int fontSize, opacity, width, overflow, paintedOffset = -1;
-            private Color ink, halo, highlight, highlightHalo;
+            private Color ink, halo, highlight, highlightHalo, gradientEnd;
+            private float gradientWidth;
             private bool scroll, rightToLeft, resetScroll;
             private float[] characterEdges;
             private Bitmap strip, highlightStrip;
@@ -1608,11 +1688,11 @@ namespace MusicBar
             private ImageAttributes alpha;
 
             internal bool Update(string value, Size viewport, int fontSize, string family, Color ink, Color halo, int opacity, bool scroll,
-                Color highlight, Color highlightHalo)
+                Color highlight, Color highlightHalo, Color gradientEnd)
             {
                 if (this.value == value && this.viewport == viewport && this.fontSize == fontSize && this.family == family &&
                     this.ink == ink && this.halo == halo && this.opacity == opacity && this.scroll == scroll &&
-                    this.highlight == highlight && this.highlightHalo == highlightHalo) return false;
+                    this.highlight == highlight && this.highlightHalo == highlightHalo && this.gradientEnd == gradientEnd) return false;
                 Dispose();
                 this.value = value;
                 this.viewport = viewport;
@@ -1622,6 +1702,7 @@ namespace MusicBar
                 this.halo = halo;
                 this.highlight = highlight;
                 this.highlightHalo = highlightHalo;
+                this.gradientEnd = gradientEnd;
                 this.opacity = opacity;
                 this.scroll = scroll;
                 if (opacity == 0 || viewport.Width <= 0 || string.IsNullOrWhiteSpace(value)) return true;
@@ -1630,7 +1711,7 @@ namespace MusicBar
                 rightToLeft = LyricOverlay.IsRightToLeft(text);
                 font = CreateFont(family, fontSize);
                 width = viewport.Width;
-                if (scroll || !highlight.IsEmpty)
+                if (scroll || !highlight.IsEmpty || !gradientEnd.IsEmpty)
                 {
                     using (var probe = new Bitmap(1, 1))
                     using (var graphics = Graphics.FromImage(probe))
@@ -1639,6 +1720,7 @@ namespace MusicBar
                         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                         float measured = graphics.MeasureString(text, font, int.MaxValue, format).Width;
                         if (scroll) width = Math.Max(width, (int)Math.Ceiling(measured) + 3);
+                        gradientWidth = Math.Max(1, Math.Min(measured, width - 2));
                         if (!highlight.IsEmpty) characterEdges = LyricOverlay.MeasureCharacterEdges(graphics, text, font, format, measured);
                     }
                 }
@@ -1722,19 +1804,29 @@ namespace MusicBar
 
             private void Paint(int offset)
             {
-                PaintStrip(strip, ink, halo, offset);
-                if (highlightStrip != null) PaintStrip(highlightStrip, highlight, highlightHalo, offset);
+                PaintStrip(strip, ink, halo, highlightStrip == null ? gradientEnd : Color.Empty, offset);
+                if (highlightStrip != null) PaintStrip(highlightStrip, highlight, highlightHalo, gradientEnd, offset);
                 paintedOffset = offset;
             }
 
-            private void PaintStrip(Bitmap target, Color color, Color edgeColor, int offset)
+            private Brush TextBrush(RectangleF area, Color start, Color end)
+            {
+                if (end.IsEmpty || start == end) return new SolidBrush(start);
+                // Anchor the colors to the full text, including when only a scrolling slice is cached.
+                if (rightToLeft) area.X = area.Right - gradientWidth;
+                area.Width = gradientWidth;
+                return new LinearGradientBrush(area, rightToLeft ? end : start, rightToLeft ? start : end, 0f)
+                    { WrapMode = WrapMode.TileFlipX };
+            }
+
+            private void PaintStrip(Bitmap target, Color color, Color edgeColor, Color end, int offset)
             {
                 // Rebuild glyphs at the current pixel size with a fixed one-pixel outline.
                 const int edge = 1;
                 var area = new RectangleF(-offset + edge, 0, Math.Max(1, width - edge * 2), viewport.Height);
                 using (var graphics = Graphics.FromImage(target))
                 using (var format = RowFormat(overflow > 0))
-                using (var foreground = new SolidBrush(color))
+                using (var foreground = TextBrush(area, color, end))
                 using (var outline = new SolidBrush(edgeColor))
                 {
                     if (rightToLeft) format.FormatFlags |= StringFormatFlags.DirectionRightToLeft;

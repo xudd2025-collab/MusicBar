@@ -30,7 +30,10 @@ namespace MusicBar
                     ? new Version(version.Major, version.Minor, version.Build, Build) : null;
             }
         }
-        public string DisplayVersion { get { return "v" + Version + (Build > 0 ? "（构建 " + Build + "）" : ""); } }
+        public string DisplayVersion
+        {
+            get { return Build > 0 && PackageVersion != null ? AppUpdateService.FormatVersion(PackageVersion) : "v" + Version; }
+        }
     }
 
     public sealed class AppUpdateService : IDisposable
@@ -43,6 +46,10 @@ namespace MusicBar
         internal static Version InstalledPackageVersion { get { return Assembly.GetExecutingAssembly().GetName().Version; } }
         public static Version CurrentVersion { get { var value = InstalledPackageVersion; return new Version(value.Major, value.Minor, value.Build); } }
         public static string VersionLabel { get { return "v" + CurrentVersion; } }
+        internal static string FormatVersion(Version version)
+        {
+            return "v" + version.ToString(3) + "（内核版本 " + version.ToString(4) + "）";
+        }
         public bool Configured { get { return ValidRepository(Repository); } }
 
         public AppUpdateService(string baseDirectory, string dataDirectory) : this(baseDirectory, dataDirectory, null, null) { }

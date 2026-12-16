@@ -170,6 +170,9 @@ namespace MusicBar
                     upgraded.DesktopCardFont == AppSettings.DefaultDesktopCardFont && upgraded.DesktopCardTranslationFont == "" &&
                     upgraded.DesktopCardFontSize == 28 && upgraded.DesktopCardTranslationFontSize == 22 &&
                     upgraded.DesktopCardLyricColor == "" && upgraded.DesktopCardTranslationColor == "", "old settings keep the desktop card appearance");
+                Check(upgraded.DesktopCardColorMode == "inherit" && !upgraded.DesktopCardGradient &&
+                    upgraded.DesktopCardGradientEndColor == "" && upgraded.DesktopCardTranslationGradientEndColor == "",
+                    "older desktop settings follow the existing lyric mode");
                 upgraded.DesktopCardShowCover = false;
                 upgraded.DesktopCardCoverOpacity = 62;
                 upgraded.DesktopCardWallpaperColors = false;
@@ -188,6 +191,9 @@ namespace MusicBar
                 upgraded.DesktopCardTranslationFontSize = 15;
                 upgraded.DesktopCardLyricColor = "#FFCCAA";
                 upgraded.DesktopCardTranslationColor = "#AABBFF";
+                upgraded.DesktopCardColorMode = "gradient";
+                upgraded.DesktopCardGradientEndColor = "#FC5392";
+                upgraded.DesktopCardTranslationGradientEndColor = "#9C26B8";
                 Check(store.Save(upgraded), "desktop appearance settings are saved");
                 var desktopRestored = store.Load();
                 Check(!desktopRestored.DesktopCardShowCover && desktopRestored.DesktopCardPlaybackOpacity == 0,
@@ -210,6 +216,16 @@ namespace MusicBar
                     desktopRestored.DesktopCardFontSize == 36 && desktopRestored.DesktopCardTranslationFontSize == 15 &&
                     desktopRestored.DesktopCardLyricColor == "#FFCCAA" && desktopRestored.DesktopCardTranslationColor == "#AABBFF",
                     "custom desktop settings survive restart independently");
+                Check(desktopRestored.DesktopCardGradient && desktopRestored.ColorMode == "solid" &&
+                    desktopRestored.DesktopCardGradientEndColor == "#FC5392" && desktopRestored.DesktopCardTranslationGradientEndColor == "#9C26B8",
+                    "desktop gradient mode and endpoints survive restart independently");
+                desktopRestored.DesktopCardColorMode = "unknown";
+                desktopRestored.DesktopCardGradientEndColor = "invalid";
+                desktopRestored.DesktopCardTranslationColor = "";
+                desktopRestored.ColorMode = "gradient";
+                desktopRestored.Normalize();
+                Check(desktopRestored.DesktopCardGradient && desktopRestored.DesktopCardGradientEndColor == "" &&
+                    desktopRestored.DesktopCardTranslationGradientEndColor == "", "invalid endpoints and endpoints without an origin are ignored");
                 Check(!upgraded.UseCustomHotkey && upgraded.EffectiveHotkeyKey == 0x4D && upgraded.EffectiveHotkeyModifiers == 3, "older settings without custom fields retain Ctrl Alt M");
                 Check(upgraded.LyricBrightness == 115 && upgraded.ActiveColor == "#DAD74E", "old settings brighten without replacing the selected lyric color");
                 var brightColor = upgraded.Brightened(upgraded.Highlight);

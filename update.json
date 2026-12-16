@@ -1,16 +1,16 @@
 {
-  "version": "1.0.34",
-  "build": 3,
-  "notes": "### 新增功能\n\n- **任务栏暂停等待时间**。在「位置与行为 → 任务栏暂停等待（秒）」可自定义等待时间，默认 3 秒。任务栏播放卡片和单独显示的封面都会在倒计时结束后收起；设为 0 则立即隐藏。\n- **桌面歌词背景开关**。在「位置与行为 → 桌面歌词卡片」可关闭玻璃底板，保留封面、双语歌词和播放控件。\n- **桌面壁纸适配**。原文、译文、歌曲信息和播放按钮分别按所在位置的壁纸明暗调整配色。玻璃底板默认不透明度为 14%，可在「位置与行为 → 桌面歌词卡片」中调节。\n- **独立锁定按钮**。单击封面右下角的小锁切换锁定状态。解锁后拖封面移动卡片，拖四角调整大小。\n- **桌面封面和播放栏**。在「位置与行为 → 桌面歌词卡片」可单独开关专辑封面、调节封面和播放栏的不透明度。关闭封面后，歌词和进度条向左扩展。解锁后可拖动小锁下方的六点手柄。\n- **跟随壁纸配色**。封面、小锁和播放栏会融入附近的壁纸颜色。可以关闭配色，保留专辑原色。桌面设置不影响任务栏封面和弹窗。\n\n### Bug 修复\n\n- 修复播放控制需要等封面加载完才可用的问题。改进按钮按压反馈和点击范围，松开播放键时立即更新图标，播放器拒绝操作时恢复实际状态。\n- 修复按 F1 后设置窗口偶尔无法打开或无法从最小化恢复的问题。\n- 修复桌面卡片锁定后只剩封面的问题。锁定时仍可播放、切歌、收藏和拖进度条。\n- 修复桌面歌词在间奏消失、长句不滚动的问题。间奏保留上一句及译文，长句和逐字高亮跟随同一句的播放进度。没有可用歌词时，桌面卡片使用紧凑布局。\n- 修复前奏时大块空白遮住壁纸的问题。第一句出现时向上展开歌词，封面和播放控件保持原位。没有译文或关闭译文时，自动收起第二行。\n- 修复桌面歌词挡住右键菜单、框选和文件夹拖放的问题。锁定和解锁时，歌词和空白区域都能直接操作桌面。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
-  "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.34",
+  "version": "1.0.35",
+  "build": 1,
+  "notes": "### 新增功能\n\n- **播放概览快捷开关**。在「当前曲目」右上角打开「桌面歌词」，就能用「桌面封面」单独显示或隐藏专辑图片。再次打开时保留原来的不透明度。\n- **桌面歌词渐变**。在「位置与行为 → 桌面配色库」可选择纯色、渐变，或跟随「歌词外观」的模式。32 套色卡都能预览原文和译文的效果。\n- **内核版本**。「软件更新」显示完整的四段内核版本号，方便核对安装的版本。\n\n### Bug 修复\n\n- 修复壁纸取色和播放状态同时更新时，桌面歌词可能因图片被占用而弹出错误提示的问题。\n- 修复桌面配色库只显示起始色的问题。短句也能从头到尾完整过渡，已选的配色会自动补齐尾色。\n- 修复切歌后任务栏封面有时停在上一首或只显示音符的问题。播放器延迟提供图片时，封面会自动刷新，无需点击。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
+  "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.35",
   "installer": {
-    "name": "MusicBar-Setup-1.0.34.exe",
-    "sha256": "249e975b9cc7f00d5fae624ff41b31c17c612dd9b14c8b2cc48a1a77ac7165c7",
+    "name": "MusicBar-Setup-1.0.35.exe",
+    "sha256": "f6523d856d04c7712fd47b559e67d720b3436e0388cf6dbdc21fbf5989c9f6b2",
     "urls": [
-      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.34/MusicBar-Setup-1.0.34.exe",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.34/build-3/MusicBar-Setup-1.0.34.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/build-3/MusicBar-Setup-1.0.34.exe",
-      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.34/build-3/MusicBar-Setup-1.0.34.exe"
+      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Setup-1.0.35.exe",
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/build-1/MusicBar-Setup-1.0.35.exe",
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-1/MusicBar-Setup-1.0.35.exe",
+      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-1/MusicBar-Setup-1.0.35.exe"
     ]
   }
 }

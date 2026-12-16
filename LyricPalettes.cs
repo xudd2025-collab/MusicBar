@@ -20,6 +20,31 @@ namespace MusicBar
             settings.TranslationColor = TranslationBase; settings.TranslationActiveColor = TranslationStart;
             settings.TranslationGradientEndColor = TranslationEnd;
         }
+        internal void ApplyDesktop(AppSettings settings)
+        {
+            settings.DesktopCardLyricColor = Start;
+            settings.DesktopCardGradientEndColor = End;
+            settings.DesktopCardTranslationColor = TranslationStart;
+            settings.DesktopCardTranslationGradientEndColor = TranslationEnd;
+        }
+        internal bool MatchesDesktop(AppSettings settings)
+        {
+            return Equal(Start, settings.DesktopCardLyricColor) && Equal(TranslationStart, settings.DesktopCardTranslationColor) &&
+                (!settings.DesktopCardGradient || Equal(End, settings.DesktopCardGradientEndColor) &&
+                    Equal(TranslationEnd, settings.DesktopCardTranslationGradientEndColor));
+        }
+        internal static void RestoreDesktopEndpoints(AppSettings settings)
+        {
+            // Earlier builds saved only the two starting colors. Leave unrelated custom colors alone.
+            if (!string.IsNullOrEmpty(settings.DesktopCardGradientEndColor) ||
+                !string.IsNullOrEmpty(settings.DesktopCardTranslationGradientEndColor)) return;
+            foreach (var palette in All)
+                if (Equal(palette.Start, settings.DesktopCardLyricColor) && Equal(palette.TranslationStart, settings.DesktopCardTranslationColor))
+                {
+                    palette.ApplyDesktop(settings);
+                    return;
+                }
+        }
         internal bool Matches(AppSettings settings)
         {
             return Equal(Base, settings.TextColor) && Equal(Start, settings.ActiveColor) &&
