@@ -9,8 +9,8 @@
     "urls": [
       "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Setup-1.0.35.exe",
       "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/build-2/MusicBar-Setup-1.0.35.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-2/MusicBar-Setup-1.0.35.exe",
-      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-2/MusicBar-Setup-1.0.35.exe"
+      "https://api.github.com/repos/xudd2025-collab/MusicBar/releases/assets/901395232",
+      "https://api.github.com/repos/xudd2025-collab/MusicBar/contents/releases/v1.0.35/build-2/MusicBar-Setup-1.0.35.exe?ref=updates"
     ]
   }
 }
