@@ -1396,9 +1396,10 @@ namespace MusicBar
 
         private sealed class TaskbarCover : Form
         {
-            private readonly Timer hoverTimer = new Timer { Interval = 16 };
-            private Bitmap source, artwork;
-            private int hover;
+            private readonly CompositionAnimation hoverAnimation;
+            private readonly Stopwatch hoverClock = new Stopwatch();
+            private Bitmap source, artwork, thumbnail, frame;
+            private float hover, hoverFrom, press, pressFrom;
             private bool hovered, pressed, dirty = true;
 
             internal TaskbarCover()
@@ -1410,13 +1411,28 @@ namespace MusicBar
                 StartPosition = FormStartPosition.Manual;
                 Cursor = Cursors.Hand;
                 SetStyle(ControlStyles.StandardClick, true);
-                hoverTimer.Tick += delegate
-                {
-                    int end = hovered ? 6 : 0;
-                    hover += Math.Sign(end - hover);
-                    if (hover == end) hoverTimer.Stop();
-                    Redraw();
-                };
+                hoverAnimation = new CompositionAnimation(this, AnimateCover);
+            }
+
+            private void ChangeHover(bool over, bool down)
+            {
+                if (hovered == over && pressed == down) return;
+                hovered = over;
+                pressed = down;
+                hoverFrom = hover;
+                pressFrom = press;
+                hoverClock.Restart();
+                hoverAnimation.Start();
+            }
+
+            private void AnimateCover()
+            {
+                float t = Math.Min(1, (float)hoverClock.Elapsed.TotalMilliseconds / (pressed ? 65 : 130));
+                float eased = 1 - (1 - t) * (1 - t);
+                hover = hoverFrom + ((hovered ? 1 : 0) - hoverFrom) * eased;
+                press = pressFrom + ((pressed ? 1 : 0) - pressFrom) * eased;
+                if (t >= 1) hoverAnimation.Stop();
+                Redraw();
             }
 
             protected override bool ShowWithoutActivation { get { return true; } }
@@ -1435,6 +1451,7 @@ namespace MusicBar
                 if (source == image) return;
                 var copy = image == null ? null : new Bitmap(image);
                 if (artwork != null) artwork.Dispose();
+                if (thumbnail != null) { thumbnail.Dispose(); thumbnail = null; }
                 source = image;
                 artwork = copy;
                 dirty = true;
@@ -1456,63 +1473,83 @@ namespace MusicBar
             protected override void OnMouseEnter(EventArgs e)
             {
                 base.OnMouseEnter(e);
-                hovered = true;
-                hoverTimer.Start();
+                ChangeHover(true, pressed);
             }
 
             protected override void OnMouseLeave(EventArgs e)
             {
                 base.OnMouseLeave(e);
-                hovered = pressed = false;
-                hoverTimer.Start();
+                ChangeHover(false, false);
             }
 
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
                 if (e.Button != MouseButtons.Left) return;
-                pressed = true;
-                Redraw();
+                ChangeHover(true, true);
             }
 
             protected override void OnMouseUp(MouseEventArgs e)
             {
                 base.OnMouseUp(e);
-                pressed = false;
-                Redraw();
+                ChangeHover(hovered, false);
             }
 
             protected override void OnVisibleChanged(EventArgs e)
             {
                 base.OnVisibleChanged(e);
                 if (Visible || Disposing || IsDisposed) return;
-                hoverTimer.Stop();
+                hoverAnimation.Stop();
                 hovered = pressed = false;
-                hover = 0;
+                hover = press = 0;
             }
 
             private void Redraw()
             {
                 if (Width < 14 || Height < 14) return;
-                using (var surface = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
+                if (frame == null || frame.Size != Size)
                 {
-                    PaintCover(surface);
-                    dirty = !OverlayNative.PresentLayeredWindow(Handle, surface, Location);
+                    if (frame != null) frame.Dispose();
+                    frame = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
                 }
+                PaintCover(frame);
+                dirty = !OverlayNative.PresentLayeredWindow(Handle, frame, Location);
+            }
+
+            private Bitmap CoverThumbnail()
+            {
+                // Downsample the center crop once per song / DPI, keeping enough
+                // resolution for the largest hover frame and subpixel movement.
+                int side = Math.Min(artwork.Width, artwork.Height);
+                int target = Math.Min(side, 2 * Math.Max(Width, Height));
+                if (target == side && artwork.Width == artwork.Height) return artwork;
+                if (thumbnail != null && thumbnail.Width == target) return thumbnail;
+                if (thumbnail != null) thumbnail.Dispose();
+                thumbnail = new Bitmap(target, target, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(thumbnail))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(artwork, new Rectangle(0, 0, target, target),
+                        (artwork.Width - side) / 2, (artwork.Height - side) / 2, side, side, GraphicsUnit.Pixel);
+                }
+                return thumbnail;
             }
 
             private void PaintCover(Bitmap surface)
             {
                 using (var graphics = Graphics.FromImage(surface))
                 {
+                    graphics.Clear(Color.Transparent);
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    float inset = 1 + (1 - hover / 6f) * Math.Max(1, Width * .08f) + (pressed ? 2 : 0);
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    float inset = 1 + (1 - hover) * Math.Max(1, Width * .08f) + press * 2;
                     var box = new RectangleF(inset, inset, Width - 2 * inset, Height - 2 * inset);
                     using (var hit = new SolidBrush(Color.FromArgb(1, 0, 0, 0))) graphics.FillRectangle(hit, 0, 0, Width, Height);
                     using (var rounded = Theme.RoundPath(box, Width * .23f))
                     using (var fill = new SolidBrush(Color.FromArgb(68, 113, 175)))
-                    using (var border = new Pen(Color.FromArgb(144 + hover * 18, Color.White)))
+                    using (var border = new Pen(Color.FromArgb(144 + (int)Math.Round(hover * 108), Color.White)))
                     {
                         graphics.FillPath(fill, rounded);
                         var saved = graphics.Save();
@@ -1525,9 +1562,8 @@ namespace MusicBar
                         }
                         else
                         {
-                            int side = Math.Min(artwork.Width, artwork.Height);
-                            var crop = new RectangleF((artwork.Width - side) / 2f, (artwork.Height - side) / 2f, side, side);
-                            graphics.DrawImage(artwork, box, crop, GraphicsUnit.Pixel);
+                            Bitmap image = CoverThumbnail();
+                            graphics.DrawImage(image, box, new RectangleF(0, 0, image.Width, image.Height), GraphicsUnit.Pixel);
                         }
                         graphics.Restore(saved);
                         graphics.DrawPath(border, rounded);
@@ -1539,7 +1575,9 @@ namespace MusicBar
             {
                 if (disposing && !IsDisposed)
                 {
-                    hoverTimer.Dispose();
+                    hoverAnimation.Dispose();
+                    if (frame != null) frame.Dispose();
+                    if (thumbnail != null) thumbnail.Dispose();
                     if (artwork != null) artwork.Dispose();
                 }
                 base.Dispose(disposing);

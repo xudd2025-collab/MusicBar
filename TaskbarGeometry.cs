@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -565,12 +566,106 @@ namespace MusicBar
         }
     }
 
+    // Wait for desktop composition off the UI thread. Only request another frame
+    // after painting, so a busy UI never has a backlog of stale animation steps.
+    internal sealed class CompositionAnimation : IDisposable
+    {
+        [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+
+        private readonly Control owner;
+        private readonly Action paint;
+        private readonly Timer fallback = new Timer { Interval = 15 };
+        private readonly Stopwatch lastFrame = new Stopwatch();
+        private bool waiting, synchronized;
+        private int immediateFrames;
+
+        internal CompositionAnimation(Control owner, Action paint)
+        {
+            this.owner = owner;
+            this.paint = paint;
+            fallback.Tick += delegate
+            {
+                // Remote sessions and display changes can stall the compositor.
+                if (fallback.Enabled && (!synchronized || lastFrame.ElapsedMilliseconds >= 32))
+                {
+                    synchronized = false;
+                    paint();
+                }
+            };
+        }
+
+        internal void Start()
+        {
+            if (fallback.Enabled) return;
+            lastFrame.Restart();
+            synchronized = true;
+            immediateFrames = 0;
+            fallback.Start();
+            RequestFrame();
+        }
+
+        internal void Stop()
+        {
+            fallback.Stop();
+            lastFrame.Stop();
+        }
+
+        private void RequestFrame()
+        {
+            if (waiting || !fallback.Enabled || !owner.IsHandleCreated) return;
+            waiting = true;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ready = false;
+                try { ready = DwmFlush() == 0; }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                try
+                {
+                    owner.BeginInvoke((MethodInvoker)delegate
+                    {
+                        waiting = false;
+                        if (!fallback.Enabled || !synchronized) return;
+                        // The first request can land just before a refresh. Only
+                        // switch to the timer if the driver repeatedly returns early.
+                        immediateFrames = lastFrame.Elapsed.TotalMilliseconds < 1 ? immediateFrames + 1 : 0;
+                        if (!ready || immediateFrames >= 2)
+                        {
+                            synchronized = false;
+                            return;
+                        }
+                        lastFrame.Restart();
+                        if (immediateFrames == 0) paint();
+                        RequestFrame();
+                    });
+                }
+                catch (InvalidOperationException) { /* Window closed while waiting. */ }
+            });
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            fallback.Dispose();
+        }
+    }
+
     internal static class OverlayNative
     {
         private const uint PreviousInZOrder = 3;
 
-        internal static void PlaceAboveDesktop(IntPtr window)
+        internal static void PlaceDesktopCard(IntPtr window, IntPtr visual, bool pinned)
         {
+            const uint noSize = 0x0001, noMove = 0x0002, noActivate = 0x0010, noOwnerZOrder = 0x0200;
+            const uint flags = noSize | noMove | noActivate | noOwnerZOrder;
+            if (pinned)
+            {
+                // Pin the owner last so the click targets stay with the owned visual.
+                var topmost = new IntPtr(-1);
+                if (visual != IntPtr.Zero) SetWindowPos(visual, topmost, 0, 0, 0, 0, flags);
+                SetWindowPos(window, topmost, 0, 0, 0, 0, flags);
+                return;
+            }
             IntPtr desktop = GetShellWindow();
             if (desktop == IntPtr.Zero) return;
 
@@ -588,14 +683,18 @@ namespace MusicBar
             }
 
             IntPtr aboveDesktop = GetWindow(desktop, PreviousInZOrder);
-            if (aboveDesktop == window) return;
+            // Re-showing an owned window can raise it independently of its owner.
+            // Exclude both layers when finding the insertion point, even when the
+            // input window is already directly above Explorer.
+            while (aboveDesktop != IntPtr.Zero && (aboveDesktop == window || aboveDesktop == visual))
+                aboveDesktop = GetWindow(aboveDesktop, PreviousInZOrder);
 
             const long topmostStyle = 0x00000008;
             var notTopmost = new IntPtr(-2);
             if (aboveDesktop == IntPtr.Zero || (GetExtendedStyle(aboveDesktop).ToInt64() & topmostStyle) != 0)
                 aboveDesktop = notTopmost;
-            const uint noSize = 0x0001, noMove = 0x0002, noActivate = 0x0010, noOwnerZOrder = 0x0200;
-            SetWindowPos(window, aboveDesktop, 0, 0, 0, 0, noSize | noMove | noActivate | noOwnerZOrder);
+            SetWindowPos(window, aboveDesktop, 0, 0, 0, 0, flags);
+            if (visual != IntPtr.Zero) SetWindowPos(visual, aboveDesktop, 0, 0, 0, 0, flags);
         }
 
         internal static bool IsCoveredByWindow(IntPtr window, Rectangle area)
@@ -619,7 +718,7 @@ namespace MusicBar
             return false;
         }
 
-        internal static bool PresentLayeredWindow(IntPtr handle, Bitmap bitmap, System.Drawing.Point location)
+        internal static bool PresentLayeredWindow(IntPtr handle, Bitmap bitmap, System.Drawing.Point location, byte opacity = 255)
         {
             IntPtr screen = GetDC(IntPtr.Zero);
             IntPtr memory = IntPtr.Zero, nativeBitmap = IntPtr.Zero, previous = IntPtr.Zero;
@@ -631,7 +730,7 @@ namespace MusicBar
                 var destination = new Point(location.X, location.Y);
                 var source = new Point(0, 0);
                 var size = new Size(bitmap.Width, bitmap.Height);
-                var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
+                var blend = new BlendFunction { SourceConstantAlpha = opacity, AlphaFormat = 1 };
                 return UpdateLayeredWindow(handle, screen, ref destination, ref size, memory, ref source, 0, ref blend, 2);
             }
             finally

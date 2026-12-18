@@ -38,6 +38,7 @@ namespace MusicBar
         private bool WallpaperColors { get { return !taskbarPopup && Settings.DesktopCardWallpaperColors; } }
         private readonly Timer lockTimer = new Timer();
         private readonly Timer animationTimer = new Timer { Interval = 16 };
+        private readonly CompositionAnimation popupAnimation;
         private readonly Timer interactionTimer = new Timer { Interval = 16 };
         private readonly Stopwatch frameClock = Stopwatch.StartNew();
         private readonly Stopwatch idleClock = new Stopwatch();
@@ -52,8 +53,10 @@ namespace MusicBar
         private const int LockAnimationMilliseconds = 220, HoverAnimationMilliseconds = 140;
         private const int PopupWidth = 326, PopupHeight = 120;
         private long lockAnimationStartedAt, hoverStartedAt;
-        private float lockAnimationFrom, hoverFrom;
-        private int popupLift;
+        private float hoverFrom, popupFrom, popupOpenness;
+        private double popupStartedAt, popupDuration;
+        private Point popupPivot;
+        private Bitmap popupFrame;
         private bool lockAnimating, animateLockClick, lockHovered, lockPressed;
         private bool closeHovered, closePressed;
         private Rectangle lockHit, backdropCover;
@@ -89,7 +92,7 @@ namespace MusicBar
         private Bitmap surface, backdrop, backdropArtwork, playbackLayer;
         private bool backdropLight, backdropShowsSong, backdropBackground, backdropLocked, needsPresent = true, previousTimeline, previousShowSong;
         private Size backdropLayoutSize;
-        private float backdropOpenness, backdropLockPulse;
+        private float backdropLockPulse;
         private int backdropOpacity, backdropGlassOpacity, previousOriginalX, previousTranslationX, previousOriginalSung, previousTranslationSung;
         private int previousProgress, previousSeconds, previousDuration, previousPlaybackOpacity;
         private bool backdropWallpaperColors;
@@ -115,6 +118,7 @@ namespace MusicBar
         {
             this.controller = controller;
             this.taskbarPopup = taskbarPopup;
+            if (taskbarPopup) popupAnimation = new CompositionAnimation(this, AnimatePopup);
             readArtwork = (track, sessionOnly, token) => controller.Reader.ReadDesktopArtworkAsync(
                 track, Settings.OnlineLyrics ? controller.Repository : null, sessionOnly, token);
             Text = taskbarPopup ? "MusicBar 任务栏播放卡片" : "MusicBar 桌面歌词";
@@ -137,12 +141,6 @@ namespace MusicBar
                 if (LockAnimationProgress(elapsed) >= 1)
                 {
                     lockAnimating = false;
-                    if (taskbarPopup && locked)
-                    {
-                        popupLift = 0;
-                        HideTaskbarPopup();
-                        return;
-                    }
                     if (HoverAmount(elapsed) == (lockHovered ? 1f : 0f) &&
                         (pressedTransport != DesktopMediaCommand.None || TransportMotion(elapsed) == 0))
                         animationTimer.Stop();
@@ -184,7 +182,7 @@ namespace MusicBar
         {
             if (Visible)
             {
-                if (!locked) SetLocked(true, true);
+                SetLocked(!locked, true);
                 return;
             }
             if (!ShowSong) return;
@@ -195,20 +193,23 @@ namespace MusicBar
             int top = anchor.Top - size.Height - layout.Unit(6);
             if (top < work.Top) top = anchor.Bottom + layout.Unit(6);
             top = Math.Max(work.Top, Math.Min(work.Bottom - size.Height, top));
-            cardBounds = new Rectangle(new Point(left, top + size.Height - layout.CompactHeight), size);
+            cardBounds = new Rectangle(new Point(left, top), size);
+            popupPivot = new Point(Math.Max(0, Math.Min(size.Width, anchor.Left + anchor.Width / 2 - left)),
+                top < anchor.Top ? size.Height : 0);
             ResetTrack(controller.Snapshot.PlaybackKey);
             if (albumCover != null) SetArtwork(new Bitmap(albumCover));
             autoLock = Settings.DesktopCardAutoLock;
-            locked = true;
-            lockAnimating = false;
-            lockAnimationFrom = 0;
-            OpenFromCover();
+            popupOpenness = 0;
+            SetLocked(false, true);
             Show();
         }
 
         private void HideTaskbarPopup()
         {
             ++visibilityRevision;
+            popupAnimation.Stop();
+            lockAnimating = false;
+            popupOpenness = 0;
             EndDrag();
             closeHovered = false;
             lockTimer.Stop();
@@ -236,7 +237,7 @@ namespace MusicBar
                 return;
             }
             bool topMostChanged = TopMost != Settings.DesktopCardTopMost;
-            TopMost = Settings.DesktopCardTopMost;
+            if (topMostChanged) TopMost = Settings.DesktopCardTopMost;
             int delay = Settings.DesktopCardAutoLockSeconds * 1000;
             if (!Visible)
             {
@@ -249,18 +250,18 @@ namespace MusicBar
                 Bounds = cardBounds;
                 locked = false;
                 lockAnimating = lockHovered = lockPressed = false;
-                popupLift = 0;
                 hoverFrom = 0;
                 autoLock = Settings.DesktopCardAutoLock;
                 lockDelayMilliseconds = delay;
                 RestartLockTimer();
-                Render(true);
                 Show();
-                if (!TopMost) OverlayNative.PlaceAboveDesktop(Handle);
+                OverlayNative.PlaceDesktopCard(Handle, IntPtr.Zero, TopMost);
+                Render(true);
                 RefreshWallpaper();
                 return;
             }
-            if (topMostChanged && !TopMost) OverlayNative.PlaceAboveDesktop(Handle);
+            if (topMostChanged && (desktopVisual == null || !desktopVisual.Visible))
+                OverlayNative.PlaceDesktopCard(Handle, IntPtr.Zero, TopMost);
             if (autoLock != Settings.DesktopCardAutoLock || lockDelayMilliseconds != delay)
             {
                 autoLock = Settings.DesktopCardAutoLock;
@@ -341,11 +342,13 @@ namespace MusicBar
             bool followingLine = !taskbarPopup && Visible && (controller.ManualMode ? controller.ManualPlaying : controller.Snapshot.IsPlaying) &&
                 (Settings.LongLineScroll || Settings.KaraokeEnabled) && !controller.IsSongInfo;
             nextFrame = elapsed + (interactive || followingLine ? 32 : 75);
-            if (key != trackKey) ResetTrack(key);
+            bool trackChanged = key != trackKey;
+            if (trackChanged) ResetTrack(key);
             if (Visible)
             {
                 if (!ShowSong && seeking) CancelSeek();
-                if (!interactionTimer.Enabled && !animationTimer.Enabled) Render(false);
+                if (!interactionTimer.Enabled && !animationTimer.Enabled && (!taskbarPopup || !lockAnimating || trackChanged))
+                    Render(false);
             }
             bool controlsVisible = Visible && ControlsInteractive && key.Length != 0;
             if (controlsVisible && !readingCommands && !sending && elapsed >= nextCommands)
@@ -519,18 +522,27 @@ namespace MusicBar
         private void SetLocked(bool value, bool fromButton)
         {
             EndDrag();
-            long elapsed = frameClock.ElapsedMilliseconds;
-            lockAnimationFrom = LockOpenness(LockAnimationProgress(elapsed));
-            lockAnimationStartedAt = elapsed;
             locked = value;
             lockAnimating = taskbarPopup || fromButton;
-            animateLockClick = fromButton;
             lockHovered = false;
             hoverFrom = 0;
             hoveredPlayback = DesktopMediaCommand.None;
-            animationTimer.Start();
             Cursor = Cursors.Default;
             RestartLockTimer();
+            if (taskbarPopup)
+            {
+                // Reverse from the last visible frame, including a second click mid-flight.
+                animationTimer.Stop();
+                popupFrom = popupOpenness;
+                popupDuration = (locked ? 175 : 220) * Math.Sqrt(Math.Max(.04f, locked ? popupFrom : 1 - popupFrom));
+                Render(true);
+                popupStartedAt = frameClock.Elapsed.TotalMilliseconds;
+                popupAnimation.Start();
+                return;
+            }
+            lockAnimationStartedAt = frameClock.ElapsedMilliseconds;
+            animateLockClick = fromButton;
+            animationTimer.Start();
             if (ControlsInteractive) nextCommands = nextFavoriteCheck = 0;
             Render(false);
         }
@@ -540,12 +552,43 @@ namespace MusicBar
             return lockAnimating ? Math.Min(1f, (elapsed - lockAnimationStartedAt) / (float)LockAnimationMilliseconds) : 1f;
         }
 
-        private float LockOpenness(float progress)
+        private void AnimatePopup()
         {
-            if (!taskbarPopup) return 1f;
-            float end = locked ? 0 : 1;
-            float eased = progress * progress * (3 - 2 * progress);
-            return lockAnimationFrom + (end - lockAnimationFrom) * eased;
+            float t = (float)((frameClock.Elapsed.TotalMilliseconds - popupStartedAt) / popupDuration);
+            if (t >= 1)
+            {
+                if (locked) { HideTaskbarPopup(); return; }
+                popupAnimation.Stop();
+                lockAnimating = false;
+                popupOpenness = 1;
+                nextCommands = nextFavoriteCheck = nextFrame = 0;
+                Render(true);
+                return;
+            }
+            float eased = locked ? t * t * (2 - t) : 1 - (1 - t) * (1 - t) * (1 - t);
+            popupOpenness = popupFrom + ((locked ? 0 : 1) - popupFrom) * eased;
+            needsPresent = !PresentPopup();
+        }
+
+        private bool PresentPopup()
+        {
+            // Keep the native window fixed and transform one fully drawn card. The
+            // final frame uses the original pixels, including text and control edges.
+            if (popupOpenness >= 1) return OverlayNative.PresentLayeredWindow(Handle, surface, cardBounds.Location);
+            if (popupFrame == null) popupFrame = new Bitmap(surface.Width, surface.Height, PixelFormat.Format32bppPArgb);
+            float inset = .16f * (1 - popupOpenness);
+            var target = new RectangleF(popupPivot.X * inset, popupPivot.Y * inset,
+                surface.Width * (1 - inset), surface.Height * (1 - inset));
+            using (var graphics = Graphics.FromImage(popupFrame))
+            {
+                graphics.CompositingMode = CompositingMode.SourceCopy;
+                graphics.Clear(Color.Transparent);
+                graphics.InterpolationMode = InterpolationMode.Bilinear;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                graphics.DrawImage(surface, target, new RectangleF(0, 0, surface.Width, surface.Height), GraphicsUnit.Pixel);
+            }
+            byte alpha = (byte)Math.Round(255 * popupOpenness);
+            return OverlayNative.PresentLayeredWindow(Handle, popupFrame, cardBounds.Location, alpha);
         }
 
         private float HoverAmount(long elapsed)
@@ -563,17 +606,6 @@ namespace MusicBar
             hoverStartedAt = elapsed;
             lockHovered = value;
             animationTimer.Start();
-        }
-
-        private void OpenFromCover()
-        {
-            popupLift = Math.Min(cardBounds.Height - GetLayout().CompactHeight, AvailableLift());
-            SetLocked(false, true);
-        }
-
-        private int AvailableLift()
-        {
-            return Math.Max(0, cardBounds.Top - Screen.FromPoint(cardBounds.Location).WorkingArea.Top);
         }
 
         private void EndDrag()
@@ -947,10 +979,7 @@ namespace MusicBar
                 {
                     if (!Visible) return;
                     EndDrag();
-                    if (taskbarPopup) cardBounds.Offset(0, -popupLift);
                     cardBounds = FitToScreen(cardBounds);
-                    if (taskbarPopup) cardBounds.Offset(0, popupLift);
-                    popupLift = Math.Min(popupLift, AvailableLift());
                     sampledBounds = Rectangle.Empty;
                     Render(true);
                 });
@@ -1005,14 +1034,11 @@ namespace MusicBar
             int progress = (int)(fraction * layout.Progress.Width);
             int seconds = (int)position, duration = (int)track.DurationSeconds;
             float lockProgress = LockAnimationProgress(elapsed);
-            float openness = LockOpenness(lockProgress);
             float lockPulse = animateLockClick ? (1 - lockProgress) * (1 - lockProgress) : 0;
-            var cover = showSong || openness > 0 ? layout.CoverAt(openness) : Rectangle.Empty;
+            var cover = layout.Cover;
             var originalBounds = layout.Original;
             var translationBounds = layout.Translation;
-            int compactHeight = layout.CompactHeight;
-            int panelHeight = compactHeight + (int)Math.Round((layout.Size.Height - compactHeight) * openness);
-            int top = cardBounds.Bottom - layout.Size.Height - (int)Math.Round(popupLift * openness);
+            int top = cardBounds.Bottom - layout.Size.Height;
             var bounds = new Rectangle(cardBounds.X, top, cardBounds.Width, layout.Size.Height);
             if (!taskbarPopup) SampleWallpaper(layout, bounds);
             bool light = taskbarPopup ? daylight : LightBackdrop(wallpaperTint, daylight);
@@ -1027,13 +1053,13 @@ namespace MusicBar
                 backdrop = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
                 needsPresent = true;
             }
-            if (needsPresent || backdropLight != light || backdropOpenness != openness || backdropLockPulse != lockPulse ||
+            if (needsPresent || backdropLight != light || backdropLockPulse != lockPulse ||
                 backdropCover != cover || backdropShowsSong != showSong || backdropBackground != ShowBackground ||
                 backdropLocked != locked || backdropLayoutSize != layout.Size ||
                 backdropArtwork != artwork || backdropOpacity != Settings.DesktopCardCoverOpacity ||
                 backdropGlassOpacity != Settings.DesktopCardBackgroundOpacity || backdropWallpaperColors != WallpaperColors)
             {
-                PaintBackdrop(layout, light, panelHeight, openness, cover, lockPulse, showSong);
+                PaintBackdrop(layout, light, cover, lockPulse, showSong);
                 needsPresent = true;
             }
             if (!taskbarPopup)
@@ -1069,9 +1095,8 @@ namespace MusicBar
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 originalRow.Draw(graphics, originalBounds, originalX, originalSung);
                 translationRow.Draw(graphics, translationBounds, translationX, translationSung);
-                if (openness > 0 && ShowPlayback)
+                if (ShowPlayback)
                 {
-                    graphics.SetClip(new Rectangle(0, 0, bounds.Width, panelHeight));
                     if (playbackOpacity < 100)
                     {
                         // Apply the slider once to the assembled controls, including shadows, thumb and rail.
@@ -1087,16 +1112,16 @@ namespace MusicBar
                             layer.SmoothingMode = SmoothingMode.AntiAlias;
                             layer.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                             layer.TranslateTransform(-panel.X, -panel.Y);
-                            PaintPlayback(layer, layout, track, position, light, motion, previewSeek, openness, showSong, playButton);
+                            PaintPlayback(layer, layout, track, position, light, motion, previewSeek, showSong, playButton);
                         }
                         using (var alpha = OpacityAttributes(playbackOpacity))
                             graphics.DrawImage(playbackLayer, panel, 0, 0, panel.Width, panel.Height, GraphicsUnit.Pixel, alpha);
                     }
-                    else PaintPlayback(graphics, layout, track, position, light, motion, previewSeek, openness, showSong, playButton);
+                    else PaintPlayback(graphics, layout, track, position, light, motion, previewSeek, showSong, playButton);
                 }
             }
             if (Bounds != bounds) Bounds = bounds;
-            needsPresent = taskbarPopup ? !OverlayNative.PresentLayeredWindow(Handle, surface, bounds.Location)
+            needsPresent = taskbarPopup ? !PresentPopup()
                 : !PresentDesktop(layout, bounds);
             previousOriginalX = originalX;
             previousTranslationX = translationX;
@@ -1129,7 +1154,11 @@ namespace MusicBar
             if (desktopVisual == null) desktopVisual = new DesktopVisual();
             bool refreshInput = !desktopVisual.Visible || desktopVisual.Size != bounds.Size || inputLocked != locked ||
                 inputHasCover != ShowCover || inputHasPlayback != ShowPlayback;
-            if (desktopVisual.TopMost != TopMost) desktopVisual.TopMost = TopMost;
+            if (desktopVisual.TopMost != TopMost)
+            {
+                desktopVisual.TopMost = TopMost;
+                if (desktopVisual.Visible) OverlayNative.PlaceDesktopCard(Handle, desktopVisual.Handle, TopMost);
+            }
             if (desktopVisual.Bounds != bounds) desktopVisual.Bounds = bounds;
             if (refreshInput)
             {
@@ -1163,13 +1192,15 @@ namespace MusicBar
                 inputHasCover = ShowCover;
                 inputHasPlayback = ShowPlayback;
             }
-            if (!OverlayNative.PresentLayeredWindow(desktopVisual.Handle, surface, bounds.Location)) return false;
             if (!desktopVisual.Visible)
             {
+                // A hidden layered window remembers its last pixels. Keep it fully
+                // transparent until both layers are behind ordinary applications.
+                if (!TopMost && !OverlayNative.PresentLayeredWindow(desktopVisual.Handle, surface, bounds.Location, 0))
+                    return false;
                 desktopVisual.Show(this);
-                if (!TopMost) OverlayNative.PlaceAboveDesktop(Handle);
             }
-            return true;
+            return OverlayNative.PresentLayeredWindow(desktopVisual.Handle, surface, bounds.Location);
         }
 
         private void HideDesktopVisual()
@@ -1188,6 +1219,13 @@ namespace MusicBar
             }
 
             protected override bool ShowWithoutActivation { get { return true; } }
+            protected override void OnVisibleChanged(EventArgs e)
+            {
+                if (Visible && Owner != null)
+                    OverlayNative.PlaceDesktopCard(Owner.Handle, Handle, TopMost);
+                base.OnVisibleChanged(e);
+            }
+
             protected override void WndProc(ref Message message)
             {
                 if (message.Msg == 0x0084) { message.Result = new IntPtr(-1); return; }
@@ -1248,21 +1286,22 @@ namespace MusicBar
 
         private void ReleaseSurfaces()
         {
+            if (popupFrame != null) { popupFrame.Dispose(); popupFrame = null; }
             if (surface != null) { surface.Dispose(); surface = null; }
             if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
             if (playbackLayer != null) { playbackLayer.Dispose(); playbackLayer = null; }
             backdropArtwork = null;
         }
 
-        private void PaintBackdrop(CardLayout layout, bool light, int panelHeight, float openness, Rectangle cover, float lockPulse, bool showSong)
+        private void PaintBackdrop(CardLayout layout, bool light, Rectangle cover, float lockPulse, bool showSong)
         {
             using (var graphics = Graphics.FromImage(backdrop))
             {
                 graphics.Clear(Color.Transparent);
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                if (openness > 0 && ShowBackground)
+                if (ShowBackground)
                 {
-                    if (taskbarPopup) PaintGlass(graphics, layout, light, panelHeight, openness, showSong ? artworkTint : Color.Empty);
+                    if (taskbarPopup) PaintGlass(graphics, layout, light, showSong ? artworkTint : Color.Empty);
                     else PaintDesktopGlass(graphics, layout, light);
                 }
                 if (!cover.IsEmpty)
@@ -1296,7 +1335,6 @@ namespace MusicBar
                 }
             }
             backdropLight = light;
-            backdropOpenness = openness;
             backdropLockPulse = lockPulse;
             backdropCover = cover;
             backdropShowsSong = showSong;
@@ -1412,8 +1450,9 @@ namespace MusicBar
             }
         }
 
-        private static void PaintGlass(Graphics graphics, CardLayout layout, bool light, int height, float opacity, Color tint)
+        private static void PaintGlass(Graphics graphics, CardLayout layout, bool light, Color tint)
         {
+            int height = layout.Size.Height;
             if (layout.Size.Width < 4 || height < 4) return;
             if (tint.IsEmpty) tint = light ? Color.FromArgb(186, 201, 225) : Color.FromArgb(62, 76, 105);
             var area = new RectangleF(1.5f, 1.5f, layout.Size.Width - 3, height - 3);
@@ -1421,11 +1460,11 @@ namespace MusicBar
             Color bottom = Blend(light ? Color.FromArgb(244, 246, 251) : Color.FromArgb(13, 19, 31), tint, light ? .12f : .11f, light ? 174 : 187);
             var reflection = new RectangleF(area.X, area.Y, area.Width, Math.Max(1, area.Height * .55f));
             using (var outline = Theme.RoundPath(area, layout.Unit(layout.IsPopup ? 21 : 26)))
-            using (var glass = new LinearGradientBrush(area, Fade(top, opacity), Fade(bottom, opacity), 34f))
-            using (var shine = new LinearGradientBrush(reflection, Fade(Color.FromArgb(light ? 76 : 42, Color.White), opacity),
+            using (var glass = new LinearGradientBrush(area, top, bottom, 34f))
+            using (var shine = new LinearGradientBrush(reflection, Color.FromArgb(light ? 76 : 42, Color.White),
                 Color.FromArgb(0, Color.White), LinearGradientMode.Vertical))
-            using (var edge = new LinearGradientBrush(area, Fade(Color.FromArgb(light ? 222 : 132, Color.White), opacity),
-                Fade(Color.FromArgb(light ? 77 : 34, Color.White), opacity), LinearGradientMode.Vertical))
+            using (var edge = new LinearGradientBrush(area, Color.FromArgb(light ? 222 : 132, Color.White),
+                Color.FromArgb(light ? 77 : 34, Color.White), LinearGradientMode.Vertical))
             using (var border = new Pen(edge))
             {
                 graphics.FillPath(glass, outline);
@@ -1513,7 +1552,7 @@ namespace MusicBar
         }
 
         private void PaintPlayback(Graphics graphics, CardLayout layout, MusicSnapshot track, double position, bool light,
-            float motion, bool previewSeek, float opacity, bool showSong, DesktopMediaCommand playButton)
+            float motion, bool previewSeek, bool showSong, DesktopMediaCommand playButton)
         {
             if (!taskbarPopup && (!ShowBackground || Settings.DesktopCardBackgroundOpacity < 50))
             {
@@ -1522,7 +1561,7 @@ namespace MusicBar
                 PaintPlaybackPass(graphics, layout, track, position, light, motion, previewSeek, .7f, showSong, playButton, true);
                 graphics.Restore(state);
             }
-            PaintPlaybackPass(graphics, layout, track, position, light, motion, previewSeek, opacity, showSong, playButton, false);
+            PaintPlaybackPass(graphics, layout, track, position, light, motion, previewSeek, 1, showSong, playButton, false);
         }
 
         private void PaintPlaybackPass(Graphics graphics, CardLayout layout, MusicSnapshot track, double position, bool light,
@@ -1661,6 +1700,7 @@ namespace MusicBar
                 EndDrag();
                 controller.PlaybackFrame -= OnPlaybackFrame;
                 lockTimer.Dispose();
+                if (popupAnimation != null) popupAnimation.Dispose();
                 animationTimer.Dispose();
                 interactionTimer.Dispose();
                 if (desktopVisual != null) desktopVisual.Dispose();
@@ -1873,8 +1913,8 @@ namespace MusicBar
         {
             internal const double CondensedHeightScale = .49;
             internal readonly Size Size;
-            internal readonly int Pad, CompactHeight;
-            internal readonly Rectangle Cover, CompactCover, LockBadge, MoveTarget, Original, Translation, Title, Artist, Platform, Close, Favorite, Previous, Play, Next, Progress, ProgressHit, Times, PlaybackPanel;
+            internal readonly int Pad;
+            internal readonly Rectangle Cover, LockBadge, MoveTarget, Original, Translation, Title, Artist, Platform, Close, Favorite, Previous, Play, Next, Progress, ProgressHit, Times, PlaybackPanel;
             internal readonly int OriginalFontSize, TranslationFontSize;
             internal readonly bool IsPopup, IsCondensed;
             private readonly float scale;
@@ -1894,8 +1934,6 @@ namespace MusicBar
                     scale = Math.Min(size.Width / (float)PopupWidth, size.Height / (float)PopupHeight);
                     Pad = Unit(12);
                     Cover = new Rectangle(Pad, Pad, Unit(83), Unit(83));
-                    CompactCover = new Rectangle(Pad, Pad, Unit(36), Unit(36));
-                    CompactHeight = CompactCover.Bottom + Pad;
                     int textLeft = Cover.Right + Unit(12), rightEdge = size.Width - Pad, buttonWidth = Unit(31);
                     Close = new Rectangle(rightEdge - Unit(26), Unit(8), Unit(26), Unit(26));
                     Title = new Rectangle(textLeft, Unit(10), Close.Left - textLeft - Unit(5), Unit(26));
@@ -1912,14 +1950,13 @@ namespace MusicBar
                 scale = Math.Min(size.Width / 550f, size.Height / 216f);
                 size = Size;
                 Pad = Unit(18);
-                CompactHeight = size.Height;
                 // Keep the artwork and all playback targets anchored below the lyrics.
                 int transportTop = size.Height - Unit(82);
                 int diameter = Math.Max(20, Unit(22));
                 if (showCover)
                 {
                     int coverSide = Unit(65);
-                    MoveTarget = Cover = CompactCover = new Rectangle(Pad, transportTop, coverSide, coverSide);
+                    MoveTarget = Cover = new Rectangle(Pad, transportTop, coverSide, coverSide);
                     LockBadge = new Rectangle(Cover.Right - diameter + Unit(4), Cover.Bottom - diameter + Unit(4), diameter, diameter);
                 }
                 else
@@ -1958,14 +1995,6 @@ namespace MusicBar
             }
 
             internal int Unit(float value) { return Math.Max(1, (int)Math.Round(value * scale)); }
-
-            internal Rectangle CoverAt(float openness)
-            {
-                if (Cover.IsEmpty) return Rectangle.Empty;
-                int top = CompactCover.Top + (int)Math.Round((Cover.Top - CompactCover.Top) * openness);
-                int side = CompactCover.Width + (int)Math.Round((Cover.Width - CompactCover.Width) * openness);
-                return new Rectangle(Cover.Left, top, side, side);
-            }
 
             internal Rectangle ButtonHit(Rectangle button)
             {

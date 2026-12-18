@@ -652,6 +652,58 @@ try {
     $track.IsPlaying = $true
     Show-LyricPosition 24
     if ((Get-CardField 'desktopSuppressed') -or (Get-CardField 'lockHit').IsEmpty -or !(Get-CardField 'locked') -or !$visual.Visible -or !$card.Region.IsVisible((Get-CardBox 'Play').Location)) { throw 'Resuming lost the locked desktop card.' }
+    # Starting a player after no track was available re-shows only the owned
+    # visual. Compare both native windows with an ordinary application window.
+    $nativeType = $cardType.Assembly.GetType('MusicBar.OverlayNative')
+    $getWindow = $nativeType.GetMethod('GetWindow',[Reflection.BindingFlags]'NonPublic,Static')
+    $getStyle = $nativeType.GetMethod('GetExtendedStyle',[Reflection.BindingFlags]'NonPublic,Static')
+    function Test-WindowAbove([IntPtr]$upper,[IntPtr]$lower) {
+        for ($i=0; $i -lt 1024 -and $lower -ne [IntPtr]::Zero; $i++) {
+            $lower = $getWindow.Invoke($null,@($lower,[uint32]3))
+            if ($lower -eq $upper) { return $true }
+        }
+        return $false
+    }
+    $ordinary = New-Object Windows.Forms.Form
+    $ordinary.StartPosition = 'Manual'
+    $ordinary.ShowInTaskbar = $false
+    $ordinary.Bounds = $card.Bounds
+    $placements = [Collections.Generic.List[bool]]::new()
+    $onShow = [EventHandler]{
+        if ($visual.Visible -and !$settings.DesktopCardTopMost) {
+            $placements.Add((Test-WindowAbove $ordinary.Handle $visual.Handle))
+        }
+    }
+    $visual.add_VisibleChanged($onShow)
+    try {
+        $ordinary.Show()
+        $settings.HideWhenPaused = $false
+        $sampleQQ = New-Object MusicBar.MusicSnapshot
+        $sampleQQ.Player = 'QQMusic'; $sampleQQ.Title = 'Desktop layer'; $sampleQQ.IsPlaying = $true
+        foreach ($pinned in @($false,$true,$false)) {
+            $settings.DesktopCardTopMost = $pinned
+            $cardType.GetMethod('ApplySettings',$flags).Invoke($card,@())
+            $controller.Snapshot = New-Object MusicBar.MusicSnapshot
+            $renderCard.Invoke($card,@($false))
+            if ($visual.Visible) { throw 'Desktop should hide when disconnected.' }
+            $controller.Snapshot = $sampleQQ
+            $renderCard.Invoke($card,@($false))
+            foreach ($layer in @($card,$visual)) {
+                $nativePinned = ($getStyle.Invoke($null,@($layer.Handle)).ToInt64() -band 8) -ne 0
+                $behind = Test-WindowAbove $ordinary.Handle $layer.Handle
+                if (!$layer.Visible -or $nativePinned -ne $pinned -or $behind -eq $pinned) {
+                    throw "Desktop $($layer.GetType().Name) pinning failed (pinned=$pinned, visible=$($layer.Visible), form=$($layer.TopMost), native=$nativePinned, behind=$behind)."
+                }
+            }
+        }
+        if ($placements.Count -ne 2 -or $placements.Contains($false)) { throw 'Desktop visual briefly appeared above an application on playback start.' }
+        'Desktop z-order checks passed: QQ Music start, reconnect, pinned and unpinned.'
+    } finally {
+        $visual.remove_VisibleChanged($onShow)
+        $ordinary.Dispose()
+        $controller.Snapshot = $track
+        $settings.HideWhenPaused = $true
+    }
     $controller.Document = $null
     $settings.DesktopCardShowBackground = $true
     $settings.InterfaceMode = 'auto'
@@ -706,6 +758,44 @@ try {
         $popupLayout = $cardType.GetMethod('GetLayout',$flags).Invoke($popup,@())
         if ($popupLayout.GetType().GetField('Cover',$flags).GetValue($popupLayout).IsEmpty -or
             !$cardType.GetProperty('ShowPlayback',$flags).GetValue($popup,$null)) { throw 'Desktop visibility settings affected the taskbar popup.' }
+        # Exercise the real animation and a direction change without moving the mouse.
+        $popupBounds = $popup.Bounds
+        $openness = $cardType.GetField('popupOpenness',$flags)
+        $animating = $cardType.GetField('lockAnimating',$flags)
+        $interactive = $cardType.GetProperty('ControlsInteractive',$flags)
+        $popupFrame = $cardType.GetField('popupFrame',$flags)
+        function Wait-PopupMotion([bool]$opening, [bool]$untilMiddle) {
+            $last = $openness.GetValue($popup)
+            $limit = [Diagnostics.Stopwatch]::StartNew()
+            while ($animating.GetValue($popup)) {
+                if ($limit.ElapsedMilliseconds -gt 1500) { throw 'Popup animation did not stop.' }
+                if ($interactive.GetValue($popup,$null)) { throw 'Controls accepted clicks during a transition.' }
+                [Windows.Forms.Application]::DoEvents()
+                $now = $openness.GetValue($popup)
+                if ($now -lt 0 -or $now -gt 1 -or ($opening -and $now -lt $last) -or (!$opening -and $now -gt $last)) {
+                    throw "Unexpected popup motion $last -> $now."
+                }
+                if ($popup.Visible -and $popup.Bounds -ne $popupBounds) { throw 'Popup moved its native window during scaling.' }
+                if ($untilMiddle -and $now -gt 0.15 -and $now -lt 0.85) { break }
+                $last = $now
+                Start-Sleep -Milliseconds 2
+            }
+        }
+        Wait-PopupMotion $true $false
+        if (!$popup.Visible -or $openness.GetValue($popup) -ne 1 -or !$interactive.GetValue($popup,$null)) { throw 'Popup did not finish opening.' }
+        $togglePopup.Invoke($popup, @($anchor, $null))
+        Wait-PopupMotion $false $true
+        $before = $openness.GetValue($popup)
+        $togglePopup.Invoke($popup, @($anchor, $null))
+        if ($openness.GetValue($popup) -ne $before) { throw 'Reversing the popup animation caused a jump.' }
+        Wait-PopupMotion $true $false
+        $togglePopup.Invoke($popup, @($anchor, $null))
+        Wait-PopupMotion $false $false
+        if ($popup.Visible -or $popupFrame.GetValue($popup) -or $openness.GetValue($popup) -ne 0) {
+            throw 'Closed popup retained its animation surface.'
+        }
+        'Popup checks passed: fixed bounds, click protection, reverse, full open, close and cleanup.'
+        $togglePopup.Invoke($popup, @($anchor, $null))
         $applySnapshot.Invoke($controller, @($paused.PSObject.BaseObject, [DateTime]::UtcNow))
         $updateCover.Invoke($form, @($null, [EventArgs]::Empty))
         $updateCard.Invoke($popup, @($null, [EventArgs]::Empty))
@@ -747,6 +837,29 @@ try {
     $icon = $overlay.GetType().GetField('_songCover',$flags).GetValue($overlay)
     $iconImage = $icon.GetType().GetField('artwork',$flags)
     $iconDirty = $icon.GetType().GetField('dirty',$flags)
+    # Keep this hover sample independent of the live overlay's no-track hide timer.
+    $hoverIcon = [Activator]::CreateInstance($icon.GetType(), $true)
+    $setIcon = $icon.GetType().GetMethod('SetArtwork',$flags)
+    $thumb = $icon.GetType().GetField('thumbnail',$flags)
+    $changeHover = $icon.GetType().GetMethod('ChangeHover',$flags)
+    $testArtwork = [Drawing.Bitmap]::new(384,256)
+    try {
+        $setIcon.Invoke($hoverIcon,@($testArtwork))
+        $icon.GetType().GetMethod('Present',$flags).Invoke($hoverIcon,@([Drawing.Rectangle]::new(-32000,-32000,40,40)))
+        $small = $thumb.GetValue($hoverIcon)
+        $changeHover.Invoke($hoverIcon,@($true,$true))
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        while ($limit.ElapsedMilliseconds -lt 180) {
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 3
+        }
+        if (!$small -or $small.Width -ne $small.Height -or $small.Width -gt 2 * $hoverIcon.Width -or
+            ![object]::ReferenceEquals($small,$thumb.GetValue($hoverIcon))) { throw 'Hover animation lost its cached album crop.' }
+        if ($icon.GetType().GetField('press',$flags).GetValue($hoverIcon) -ne 1) { throw 'Press animation did not finish.' }
+        $changeHover.Invoke($hoverIcon,@($false,$false))
+        $setIcon.Invoke($hoverIcon,@($null))
+        if ($thumb.GetValue($hoverIcon)) { throw 'Previous album retained by hover animation.' }
+    } finally { $testArtwork.Dispose(); $hoverIcon.Dispose() }
     $icon.GetType().GetMethod('Present',$flags).Invoke($icon,@([Drawing.Rectangle]::new(-32000,-32000,40,40)))
     function Send-AlbumFrame([string]$title,[int]$duration) {
         $sample = New-Object MusicBar.MusicSnapshot
