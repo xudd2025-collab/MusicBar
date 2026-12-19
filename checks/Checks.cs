@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.IO.Compression;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -821,6 +822,7 @@ namespace MusicBar
                 await KuGouDeluxeChecks(root).ConfigureAwait(false);
                 await KuGouEditionChecks(root).ConfigureAwait(false);
                 await KuGouTranslationChecks(root).ConfigureAwait(false);
+                await KuGouNativeLookupChecks(Path.Combine(root, "native")).ConfigureAwait(false);
                 await KuGouDisplayNameChecks(root).ConfigureAwait(false);
                 await KuGouSpeedChecks(root).ConfigureAwait(false);
             }
@@ -950,6 +952,7 @@ namespace MusicBar
 
         private static async Task KuGouTranslationChecks(string root)
         {
+            KuGouNativeLyricChecks();
             string path = Path.Combine(root, "translated");
             var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "North Star", Artist = "Mira",
                 Album = "Fixture", DurationSeconds = 199 };
@@ -995,6 +998,154 @@ namespace MusicBar
             Check(!LyricRepository.KuGouTranslationTimings(refrain, refrain, 199) &&
                 !LyricRepository.KuGouTranslationTimings(LrcParser.Parse(text), LrcParser.Parse(text.Replace("00:", "01:")), 199),
                 "a single repeated phrase or shifted timeline cannot verify another provider's translation");
+        }
+
+        private static void KuGouNativeLyricChecks()
+        {
+            var language = new Dictionary<string, object>
+            {
+                { "version", 1 },
+                { "content", new object[]
+                    {
+                        new Dictionary<string, object> { { "type", 0 }, { "lyricContent", new object[] { new[] { "Hello world" }, new[] { "Run away" } } } },
+                        new Dictionary<string, object> { { "type", 1 }, { "lyricContent", new object[] { new[] { "你好世界" }, new[] { "别离开" } } } }
+                    }
+                }
+            };
+            string languageData = Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(language)));
+            string krc = "[language:" + languageData + "]\n" +
+                "[0,1200]Hello(0,450) world(450,750)\n[1500,1000]Run(0,400) away(400,600)";
+            var document = LyricRepository.ParseKuGouKrc(EncodeKuGouKrc(krc));
+            Check(document.HasTimedLyrics && document.HasTranslation && document.Lines.Count == 2 &&
+                document.TranslationLines[0].Text == "你好世界" && document.TranslationLines[1].Text == "别离开" &&
+                document.Lines[0].Words.Count == 2 && document.Lines[1].Seconds == 1.5,
+                "decode native KuGou word timing and aligned Chinese translations");
+
+            // Real KRC prefixes precede the sung word. Preserve punctuation,
+            // spaces and millisecond precision, even when rows arrive unsorted.
+            var rows = new object[] { new { content = new[] { "天", "亮了" } }, new object[0], new[] { "心跳" } };
+            string payload = new JavaScriptSerializer().Serialize(new { content = new[] { new { type = 1, lyricContent = rows } } });
+            var native = LyricRepository.ParseKuGouKrc(EncodeKuGouKrc("[language:" +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(payload)) + "]\n" +
+                "[12003,3000]<0,1992,0>Morning <1992,328,0>is <2320,680,1>here!\n" +
+                "[0,800]<0,800,0>Intro\n[1012,900]<0,333,0>心<333,567,0>臓 (beat)"));
+            Check(native.Lines[1].Text == "心臓 (beat)" && native.Lines[2].Text == "Morning is here!" &&
+                native.Lines[2].Words.Count == 3 && native.Lines[2].Words[1].StartIndex == 8 &&
+                Math.Abs(native.Lines[2].Words[1].StartSeconds - 13.995) < .00001 &&
+                Math.Abs(native.Lines[2].Words[1].EndSeconds - 14.323) < .00001 && !native.PlainText.Contains("<"),
+                "KRC prefix markers move to word timing with the correct line-relative offsets");
+            Check(native.TranslationLines[0].Text == "" && native.TranslationLines[1].Text == "心跳" &&
+                native.TranslationLines[2].Text == "天亮了", "translation fragments and empty rows follow the original row order");
+            var damaged = LrcParser.Parse("[00:02]&lt;0,300,0&gt;Hello <999999999999,22,0>there <3\n[00:05]<0,150,0>  É<150,250,1>té");
+            Check(damaged.Lines[0].Text == "Hello there <3" && damaged.Lines[0].Words.Count == 0 &&
+                damaged.Lines[1].Text == "Été" && damaged.Lines[1].Words[1].StartIndex == 1,
+                "invalid timing falls back to readable text without stripping ordinary angle brackets");
+
+            var track = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "Normal No More (Explicit)",
+                Artist = "TYSM", DurationSeconds = 199 };
+            var candidate = new Dictionary<string, object>
+            {
+                { "id", "12345" }, { "accesskey", "sample" }, { "song", "Normal No More" },
+                { "singer", "TYSM" }, { "duration", 199000 }
+            };
+            Check(LyricRepository.KuGouLyricCandidateMatches(track, candidate),
+                "match KuGou native lyrics when only the Explicit label differs");
+            candidate["duration"] = 204000;
+            Check(!LyricRepository.KuGouLyricCandidateMatches(track, candidate),
+                "reject KuGou lyrics with a different recording duration");
+        }
+
+        private static string EncodeKuGouKrc(string text)
+        {
+            byte[] key = { 0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69 };
+            byte[] compressed;
+            using (var output = new MemoryStream())
+            {
+                using (var compressor = new DeflateStream(output, CompressionMode.Compress, true))
+                {
+                    byte[] input = Encoding.UTF8.GetBytes(text);
+                    compressor.Write(input, 0, input.Length);
+                }
+                compressed = output.ToArray();
+            }
+            byte[] encrypted = new byte[compressed.Length + 4];
+            encrypted[0] = (byte)'k'; encrypted[1] = (byte)'r'; encrypted[2] = (byte)'c'; encrypted[3] = (byte)'1';
+            for (int i = 0; i < compressed.Length; i++) encrypted[i + 4] = (byte)(compressed[i] ^ key[i % key.Length]);
+            return Convert.ToBase64String(encrypted);
+        }
+
+        private sealed class KuGouNativeFixture : HttpMessageHandler
+        {
+            private readonly string content;
+            internal int Searches, Downloads;
+            internal string SearchQuery;
+            internal KuGouNativeFixture(string encodedContent) { content = encodedContent; }
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                if (request.RequestUri.Host == "lyrics.kugou.com" && request.RequestUri.AbsolutePath == "/search")
+                {
+                    Interlocked.Increment(ref Searches);
+                    SearchQuery = request.RequestUri.Query;
+                    string body = "{\"status\":200,\"candidates\":[{\"id\":\"12345\",\"accesskey\":\"sample\",\"song\":\"Normal No More\",\"singer\":\"TYSM\",\"duration\":199000}]}";
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+                }
+                if (request.RequestUri.Host == "lyrics.kugou.com" && request.RequestUri.AbsolutePath == "/download")
+                {
+                    Interlocked.Increment(ref Downloads);
+                    string body = new JavaScriptSerializer().Serialize(new { status = 200, content });
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+                }
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            }
+        }
+
+        private static async Task KuGouNativeLookupChecks(string root)
+        {
+            string language = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                "{\"version\":1,\"content\":[{\"type\":1,\"lyricContent\":[\"你好世界\",\"别离开\"]}]}" ));
+            string krc = "[language:" + language + "]\n[0,1200]Hello(0,450) world(450,750)\n[1500,1000]Run(0,400) away(400,600)";
+            var fixture = new KuGouNativeFixture(EncodeKuGouKrc(krc));
+            var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "Normal No More (Explicit)",
+                Artist = "TYSM", Album = "Day", DurationSeconds = 199, KuGouSongHash = new string('f', 32) };
+            using (var repo = new LyricRepository(root, fixture))
+            {
+                var document = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(document != null && document.HasTranslation && document.TranslationLines[0].Text == "你好世界" &&
+                    document.Source.Contains("原生歌词") && fixture.Searches == 1 && fixture.Downloads == 1,
+                    "KuGou playback reads its paired native translation before other catalogs");
+                Check(!fixture.SearchQuery.Contains(song.KuGouSongHash), "local recording IDs stay out of online lyric queries");
+                Check(Uri.UnescapeDataString(fixture.SearchQuery).Contains("keyword=" + song.Artist + " - Normal No More&"),
+                    "native search uses the artist and title in KuGou's filename format");
+                var cached = repo.FindCached(song);
+                Check(cached != null && cached.HasTranslation && cached.TranslationLines[1].Text == "别离开",
+                    "KuGou native translations persist as a recording-specific local cache");
+            }
+            string cachePath = Directory.GetFiles(Path.Combine(root, "lyric-cache-v1"), "*.xml").Single();
+            var cache = new XmlDocument { XmlResolver = null };
+            cache.Load(cachePath);
+            cache.SelectSingleNode("/lyrics/lrc").InnerText =
+                "[00:00.00]<0,450,0>Hello <450,750,0>world\n[00:01.50]<0,400,0>Run <400,600,0>away";
+            cache.SelectSingleNode("/lyrics/wordTiming").InnerText = "";
+            cache.Save(cachePath);
+            using (var repo = new LyricRepository(root, new InternationalFixture()))
+            {
+                var cached = repo.FindCached(song);
+                Check(cached.Lines[1].Text == "Run away" && cached.Lines[1].Words.Count == 2 &&
+                    Math.Abs(cached.Lines[1].Words[1].StartSeconds - 1.9) < .00001 &&
+                    !cached.PlainText.Contains("<") && LrcParser.GetTranslationForLine(cached, 1) == "别离开",
+                    "legacy tagged KuGou cache is readable offline without clearing, fetching or losing translation");
+            }
+            cache.SelectSingleNode("/lyrics/translation").InnerText = "";
+            cache.Save(cachePath);
+            var upgrade = new KuGouNativeFixture(EncodeKuGouKrc(krc));
+            using (var repo = new LyricRepository(root, upgrade, true))
+            {
+                var cached = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(!cached.HasTranslation && cached.TranslationCompletion != null, "short native cache starts a background translation check");
+                await cached.TranslationCompletion.ConfigureAwait(false);
+                Check(cached.CompletedDocument != null && cached.CompletedDocument.HasTranslation && repo.FindCached(song).HasTranslation &&
+                    upgrade.Searches == 1 && upgrade.Downloads == 1, "one native lookup upgrades the old monolingual cache for offline use");
+            }
         }
 
         private static async Task KuGouDeluxeChecks(string root)

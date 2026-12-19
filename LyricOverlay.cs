@@ -156,8 +156,8 @@ namespace MusicBar
             get
             {
                 if (MaximumOffset <= .1 || !_firstPass) return double.PositiveInfinity;
-                if (_phase == 1) return .033;
-                return Math.Max(.033, _initialHold - _phaseElapsed);
+                if (_phase == 1) return .016;
+                return Math.Max(.016, _initialHold - _phaseElapsed);
             }
         }
     }
@@ -239,7 +239,7 @@ namespace MusicBar
                 bool reset = _text != text || _font != fontName || _scrolling != settings.LongLineScroll;
                 bool weightChanged = _bold != settings.BoldLyrics;
                 bool rebuild = reset || weightChanged || Math.Abs(_pixels - pixels) > .01f || Math.Abs(_height - row.Height) > .01f
-                    || Math.Abs(_scale - scale) > .01f || (!settings.LongLineScroll && Math.Abs(_width - row.Width) > .01f);
+                    || Math.Abs(_scale - scale) > .01f || Math.Abs(_width - row.Width) > .01f;
                 if (rebuild)
                 {
                     float previousGlyphWidth = _glyphSize.Width;
@@ -286,7 +286,11 @@ namespace MusicBar
                         if (glyphs.Width <= 0 || glyphs.Height <= 0) return;
                         float padding = Math.Max(1.2f, 2.0f * scale) / 2 + .5f;
                         float fit = Math.Min(1, Math.Max(1, row.Height - padding * 2) / glyphs.Height);
-                        if (!scrolling) fit = Math.Min(fit, Math.Max(1, row.Width - padding * 2) / glyphs.Width);
+                        // Measure after height fitting. A small extra reduction keeps
+                        // both ends visible, while longer sentences still scroll.
+                        float availableWidth = Math.Max(1, row.Width - padding * 2);
+                        if (!scrolling || glyphs.Width * fit <= availableWidth * 1.12f)
+                            fit = Math.Min(fit, availableWidth / glyphs.Width);
                         using (Matrix normalize = new Matrix(fit, 0, 0, fit, -glyphs.Left * fit, -glyphs.Top * fit)) path.Transform(normalize);
                         _glyphSize = path.GetBounds().Size;
                         using (var bitmap = new Bitmap(1, 1))
@@ -492,7 +496,7 @@ namespace MusicBar
                 if (OverlayNative.TryCursorPosition(out cursor)) MoveDrag(cursor);
                 if (!OverlayNative.LeftMouseDown) FinishDrag();
             };
-            _animationTimer = new Timer { Interval = 33 };
+            _animationTimer = new Timer { Interval = 16 };
             _animationTimer.Tick += delegate { AnimateOverlay(); };
             LayoutStatus = "等待歌词";
         }
@@ -1019,8 +1023,8 @@ namespace MusicBar
             double next = HasPlaybackProgress ? double.PositiveInfinity : first.Scroll.NextWakeSeconds;
             if (!HasTimedTranslation && !string.IsNullOrWhiteSpace(SecondText(_preview))) next = Math.Min(next, second.Scroll.NextWakeSeconds);
             if (double.IsInfinity(next)) { _animationTimer.Stop(); return; }
-            // Holds need one wakeup; only visible movement is painted at 30 frames per second.
-            _animationTimer.Interval = Math.Max(33, Math.Min(1200, (int)Math.Ceiling(next * 1000)));
+            // Holds need one wakeup. Visible movement targets a 60 Hz timer.
+            _animationTimer.Interval = Math.Max(16, Math.Min(1200, (int)Math.Ceiling(next * 1000)));
             _animationTimer.Start();
         }
 

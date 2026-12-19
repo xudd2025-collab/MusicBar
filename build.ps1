@@ -9,7 +9,7 @@ $metadataDirectory = Join-Path $env:WINDIR 'System32\WinMetadata'
 $outputPath = [System.IO.Path]::GetFullPath((Join-Path $projectDirectory $OutputDirectory))
 if (-not $outputPath.StartsWith($projectDirectory + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) { throw '输出目录必须在本工具项目目录内。' }
 New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
-$references = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility.dll','System.Runtime.Serialization.dll','System.Net.Http.dll','System.Web.Extensions.dll','System.Xml.dll')
+$references = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility.dll','System.Runtime.Serialization.dll','System.Net.Http.dll','System.Web.Extensions.dll','System.Xml.dll','System.IO.Compression.dll')
 $references += Join-Path $frameworkDirectory 'System.Runtime.dll'
 $references += Join-Path $frameworkDirectory 'System.Runtime.InteropServices.WindowsRuntime.dll'
 $references += Join-Path $metadataDirectory 'Windows.Foundation.winmd'

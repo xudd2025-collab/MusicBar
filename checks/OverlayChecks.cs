@@ -201,6 +201,7 @@ namespace MusicBar
             VerifyAuthorWatermarkRendering();
             VerifyScrollState();
             VerifyLongLineRendering();
+            VerifyNearFitRendering();
             if (includeAnimationChecks) VerifyAnimationScheduler();
             if (includeMouseChecks)
             {
@@ -487,6 +488,37 @@ namespace MusicBar
                 graphics.Clear(Color.FromArgb(17, 24, 39));
                 graphics.DrawImageUnscaled(bitmap, 0, 0);
                 dark.Save(path, ImageFormat.Png);
+            }
+        }
+
+        private static void VerifyNearFitRendering()
+        {
+            using (var overlay = new LyricOverlay())
+            {
+                overlay.UpdateSettings(new AppSettings { AuthorWatermarkDismissed = true, OverlayEnabled = false,
+                    LongLineScroll = true, ClickThrough = true, ShowTranslation = true, FontSize = 14, BoldLyrics = true });
+                overlay.SetLineTiming("width|0", 4, true);
+                overlay.SetLyrics("Across the city, through the night", "", "穿过夜色中的城市", true);
+                overlay.SetKaraokeProgress(.55, .55);
+                using (Bitmap wide = CurrentBitmap(overlay, 600, 36)) { }
+                object line = PrivateField(overlay, "_currentLine");
+                float natural = ((SizeF)PrivateField(line, "_glyphSize")).Width;
+                int width = (int)Math.Round(natural / 1.06) + 11;
+                using (Bitmap fit = CurrentBitmap(overlay, width, 36))
+                {
+                    CheckMargins(fit);
+                    Check(ScrollFor(overlay, "_currentLine").MaximumOffset < .1 &&
+                        ((SizeF)PrivateField(line, "_glyphSize")).Width < natural,
+                        "A small overflow after height fitting shows both ends, even in the middle of a line.");
+                }
+                overlay.SetSongCover(true, null);
+                using (Bitmap narrow = CurrentBitmap(overlay, width, 36))
+                    Check(ScrollFor(overlay, "_currentLine").MaximumOffset > 0,
+                        "Showing a cover recomputes the available width and preserves long-line scrolling.");
+                overlay.SetSongCover(false, null);
+                using (Bitmap restored = CurrentBitmap(overlay, width, 36))
+                    Check(ScrollFor(overlay, "_currentLine").MaximumOffset < .1,
+                        "Hiding the cover restores full-sentence fitting without waiting for another lyric.");
             }
         }
 

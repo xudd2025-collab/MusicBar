@@ -354,8 +354,17 @@ namespace MusicBar
     {
         private Bitmap backdrop;
         private bool paintedDaylight;
+        private bool resizing;
 
         public GlassBackdrop() { DoubleBuffered = true; SetStyle(ControlStyles.ResizeRedraw, true); }
+
+        internal void BeginResize() { resizing = true; }
+
+        internal void EndResize()
+        {
+            resizing = false;
+            Invalidate(true);
+        }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
@@ -363,6 +372,12 @@ namespace MusicBar
             if (!Theme.IsGlass)
             {
                 e.Graphics.Clear(Theme.Background);
+                return;
+            }
+            if (resizing && backdrop != null)
+            {
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
+                e.Graphics.DrawImage(backdrop, ClientRectangle);
                 return;
             }
             if (backdrop == null || backdrop.Size != ClientSize || paintedDaylight != Theme.IsDaylight)

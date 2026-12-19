@@ -22,6 +22,7 @@ namespace MusicBar
         private readonly Panel content = new Panel { BackColor = Color.Transparent };
         private enum SettingsPage { Player, Library, Appearance, Placement, General, Updates, About }
         private readonly List<Panel> pages = new List<Panel>();
+        private readonly List<Action> pageWidthRefreshers = new List<Action>();
         private readonly List<Button> navigation = new List<Button>();
         private Label headerStatus, footerStatus, songTitle, songArtist, liveLine, liveTranslation, connectionHint, qqStatus, neteaseStatus, lyricStatus, manualStatus;
         private Label positionLabel, bodianStatus, kuGouStatus;
@@ -63,6 +64,9 @@ namespace MusicBar
         private static readonly string[] themeModes = { "auto", "light", "dark" };
         private Action refreshShellAppearance;
         private Action refreshTrackArtwork;
+        private GlassBackdrop shellBackdrop;
+        private readonly System.Windows.Forms.Timer resizeLayoutTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        private bool resizingClient, resizeLayoutPending;
 
         private bool pendingTrayStartup;
         private readonly AppUpdateService updateService;
@@ -120,10 +124,23 @@ namespace MusicBar
             Icon = Theme.CreateIcon();
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96, 96);
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             ClientSize = new Size(1160, 800);
             MinimumSize = new Size(1050, 780);
             StartPosition = FormStartPosition.CenterScreen;
             BuildInterface();
+            resizeLayoutTimer.Tick += delegate
+            {
+                if (!resizingClient)
+                {
+                    resizeLayoutTimer.Stop();
+                    return;
+                }
+                if (!resizeLayoutPending) return;
+                resizeLayoutPending = false;
+                RefreshPageWidths();
+            };
             Theme.BindWindow(this, delegate { refreshShellAppearance(); refreshTrackArtwork(); SyncPaletteControls(); });
             var menu = Theme.Menu();
             menu.Items.Add("打开插件和歌词设置", null, delegate { RestoreWindow(); });
@@ -208,6 +225,30 @@ namespace MusicBar
             neteaseStartTimer.Tick += CompleteNetEaseStart;
         }
 
+        protected override void OnResizeBegin(EventArgs e)
+        {
+            resizingClient = true;
+            resizeLayoutPending = true;
+            if (shellBackdrop != null) shellBackdrop.BeginResize();
+            resizeLayoutTimer.Start();
+            base.OnResizeBegin(e);
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            resizingClient = false;
+            resizeLayoutTimer.Stop();
+            RefreshPageWidths();
+            if (shellBackdrop != null) shellBackdrop.EndResize();
+        }
+
+        private void RefreshPageWidths()
+        {
+            int index = pages.FindIndex(delegate(Panel page) { return page.Visible; });
+            if (index >= 0 && index < pageWidthRefreshers.Count) pageWidthRefreshers[index]();
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -244,6 +285,7 @@ namespace MusicBar
         private void BuildInterface()
         {
             var shell = new GlassBackdrop { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(16, 15, 18, 14) };
+            shellBackdrop = shell;
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
@@ -340,7 +382,7 @@ namespace MusicBar
             var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Color.Transparent };
             var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Color.Transparent, Padding = new Padding(0, 10, 0, 16) };
             host.Controls.Add(flow);
-            host.SizeChanged += delegate
+            Action refreshWidths = delegate
             {
                 int width = Math.Max(400, host.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
                 flow.MinimumSize = new Size(width, 0); flow.MaximumSize = new Size(width, 0); flow.Width = width;
@@ -350,6 +392,12 @@ namespace MusicBar
                     if (child.AutoSize) child.MinimumSize = new Size(childWidth, 0);
                     child.Width = childWidth;
                 }
+            };
+            pageWidthRefreshers.Add(refreshWidths);
+            host.SizeChanged += delegate
+            {
+                if (resizingClient) resizeLayoutPending = true;
+                else refreshWidths();
             };
             var heading = new Panel { Height = 76, Width = 800, Margin = new Padding(0) };
             var name = Theme.Label(title, 26, Theme.Text); name.Font = Theme.Font(26, FontStyle.Bold); name.SetBounds(0, 0, 800, 46); name.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
@@ -367,6 +415,7 @@ namespace MusicBar
                 ((RoundedButton)navigation[i]).Selected = i == index; navigation[i].Invalidate();
             }
             pages[index].BringToFront();
+            if (!resizingClient && index < pageWidthRefreshers.Count) pageWidthRefreshers[index]();
             if (target == SettingsPage.Appearance) UpdatePreview();
             if (target == SettingsPage.Library) RefreshLyricCacheInfo();
             if (target == SettingsPage.Updates && controller.Settings.AutoCheckUpdates && !updateBusy && DateTime.UtcNow - lastUpdateCheck > TimeSpan.FromMinutes(1))
@@ -1837,6 +1886,7 @@ namespace MusicBar
             {
                 NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged;
                 updateTimer.Stop(); updateTimer.Dispose(); updateLifetime.Cancel(); updateService.Dispose();
+                resizeLayoutTimer.Stop(); resizeLayoutTimer.Dispose();
                 controller.Changed -= ControllerChanged;
                 controller.PlaybackFrame -= PlaybackFrameChanged;
                 if (desktopAppearanceTimer.Enabled) SaveDesktopAppearance();

@@ -24,6 +24,44 @@ namespace MusicBar
         private static readonly Regex WordTimestamp = new Regex(
             @"<\d{1,5}:\d{1,2}(?:[\.:]\d{1,3})?>",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        // KRC puts a relative millisecond offset, length and flag before each
+        // syllable. Older MusicBar caches contain these tags inside timed LRC.
+        private static readonly Regex KuGouWord = new Regex(
+            @"<\s*(?<offset>[+-]?[0-9]+)\s*,\s*(?<duration>[+-]?[0-9]+)\s*,\s*[+-]?[0-9]+\s*>",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        internal static string WithoutKuGouTiming(string text)
+        {
+            return text.IndexOf('<') < 0 ? text : KuGouWord.Replace(text, "").Trim();
+        }
+
+        private static List<LyricWord> KuGouWords(string body, double start, double durationMs)
+        {
+            var words = new List<LyricWord>();
+            MatchCollection marks = KuGouWord.Matches(body);
+            if (marks.Count == 0) return words;
+            string plain = KuGouWord.Replace(body, "");
+            int first = plain.Length - plain.TrimStart().Length, last = plain.TrimEnd().Length;
+            int cursor = marks[0].Index;
+            for (int i = 0; i < marks.Count; i++)
+            {
+                Match mark = marks[i];
+                int next = i + 1 == marks.Count ? body.Length : marks[i + 1].Index;
+                int left = Math.Max(first, cursor);
+                cursor += next - mark.Index - mark.Length;
+                int right = Math.Min(last, cursor);
+                if (right <= left) continue;
+                int offset, length;
+                if (!int.TryParse(mark.Groups["offset"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out offset) ||
+                    !int.TryParse(mark.Groups["duration"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out length) ||
+                    offset < 0 || length < 0 || (long)offset + length > durationMs + 350 ||
+                    words.Count > 0 && start + offset / 1000.0 < words[words.Count - 1].StartSeconds)
+                    return new List<LyricWord>(); // Keep the clean sentence even when timing is unusable.
+                words.Add(new LyricWord { StartIndex = left - first, Length = right - left,
+                    StartSeconds = start + offset / 1000.0, EndSeconds = start + (offset + length) / 1000.0 });
+            }
+            return words;
+        }
         private static readonly Regex UntimedMetadataTimestamp = new Regex(
             @"\A\[\d{1,5}:\d{1,2}(?:[\.:]\d{1,3})?-1\]\s*", RegexOptions.CultureInvariant);
         private static readonly Regex TranslationPlaceholder = new Regex(
@@ -83,6 +121,8 @@ namespace MusicBar
                 string lineText = UntimedMetadataTimestamp.Replace(Metadata.Replace(Timestamp.Replace(original, ""), "").Trim(), "");
                 string enhancedText = lineText;
                 lineText = WordTimestamp.Replace(lineText, "");
+                bool kuGou = timestamps.Count > 0 && lineText.IndexOf('<') >= 0 && KuGouWord.IsMatch(lineText);
+                if (kuGou) lineText = WithoutKuGouTiming(lineText);
                 if (lineText.Length > 0 && !IsNonVocalCue(lineText)) plainLines.Add(lineText);
                 foreach (Match timestamp in timestamps)
                 {
@@ -99,7 +139,8 @@ namespace MusicBar
                     double time = Math.Max(0, minutes * 60.0 + seconds + fractionalSeconds - offsetSeconds);
                     // Empty timed lines clear old lyrics during an instrumental section.
                     var indexed = new IndexedLine(time, lineText, order++);
-                    if (timestamps.Count == 1) indexed.Words = EnhancedWords(enhancedText, offsetSeconds);
+                    if (kuGou) indexed.Words = KuGouWords(enhancedText, time, 86400000);
+                    else if (timestamps.Count == 1) indexed.Words = EnhancedWords(enhancedText, offsetSeconds);
                     timed.Add(indexed);
                 }
             }
@@ -190,6 +231,13 @@ namespace MusicBar
                 if (!double.TryParse(header.Groups["start"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out start) ||
                     !double.TryParse(header.Groups["duration"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out duration) || duration <= 0) continue;
                 string body = header.Groups["body"].Value;
+                if (body.IndexOf('<') >= 0 && KuGouWord.IsMatch(body))
+                {
+                    if (start <= 86400000 && duration <= 86400000)
+                        timed.Lines.Add(new LyricLine(start / 1000, WithoutKuGouTiming(body)) {
+                            EndSeconds = (start + duration) / 1000, Words = KuGouWords(body, start / 1000, duration) });
+                    continue;
+                }
                 bool yrc = Regex.IsMatch(body, @"\A\(\d+,\d+,\d+\)");
                 MatchCollection pieces = Regex.Matches(body, yrc ? @"\((?<time>\d+),(?<duration>\d+),\d+\)(?<text>[^()]*)" : @"(?<text>[^()]*)\((?<time>\d+),(?<duration>\d+)\)", RegexOptions.CultureInvariant);
                 var words = new List<LyricWord>();

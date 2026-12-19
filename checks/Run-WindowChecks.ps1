@@ -35,6 +35,39 @@ try {
     $form.Show(); [Windows.Forms.Application]::DoEvents()
     if ($form.Visible) { throw 'Autostart did not hide the settings window.' }
     $type = $form.GetType(); $tray = $type.GetField('tray',$flags).GetValue($form)
+    $resizeTimer = $type.GetField('resizeLayoutTimer',$flags).GetValue($form)
+    $resizeBegin = $type.GetMethod('OnResizeBegin',$flags)
+    $resizeEnd = $type.GetMethod('OnResizeEnd',$flags)
+    if ($resizeTimer.Interval -gt 16) { throw 'Main-window layout updates exceed a 60 Hz interval.' }
+    $originalClientSize = $form.ClientSize
+    $form.RestoreWindow(); [Windows.Forms.Application]::DoEvents()
+    if (!$form.Visible) { throw 'Could not show the isolated form for resize checks.' }
+    $resizeBegin.Invoke($form, @([EventArgs]::Empty))
+    $form.ClientSize = [Drawing.Size]::new($originalClientSize.Width + 48,$originalClientSize.Height + 20)
+    [Windows.Forms.Application]::DoEvents()
+    if (!$resizeTimer.Enabled -or !$type.GetField('resizingClient',$flags).GetValue($form)) {
+        throw 'Main-window resize did not start its frame-limited layout updates.'
+    }
+    $resizeDeadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($resizeDeadline.ElapsedMilliseconds -lt 60) {
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 2
+    }
+    $pagesForResize = $type.GetField('pages',$flags).GetValue($form)
+    $activeIndex = -1
+    for ($pageIndex = 0; $pageIndex -lt $pagesForResize.Count; $pageIndex++) {
+        if ($pagesForResize[$pageIndex].Visible) { $activeIndex = $pageIndex; break }
+    }
+    if ($activeIndex -lt 0 -or $type.GetField('resizeLayoutPending',$flags).GetValue($form)) {
+        throw 'Main-window resize did not settle its active page layout.'
+    }
+    $resizeEnd.Invoke($form, @([EventArgs]::Empty))
+    $form.ClientSize = $originalClientSize
+    [Windows.Forms.Application]::DoEvents()
+    if ($resizeTimer.Enabled -or $type.GetField('resizingClient',$flags).GetValue($form)) {
+        throw 'Main-window resize state did not finish cleanly.'
+    }
+    $type.GetMethod('HideSettingsWindow',$flags).Invoke($form,@())
     # Same handler as WM_HOTKEY, no need to register F1 system-wide in this check.
     [void]$type.GetMethod('ToggleWindow',$flags).Invoke($form, @())
     [Windows.Forms.Application]::DoEvents()
@@ -129,11 +162,17 @@ try {
         $_.Controls | Where-Object AccessibleName -like '本次版本更新*'
     }
     $releaseNotes = $releaseCard.Controls | Where-Object AccessibleName -like '本次版本更新*'
+    if ($kernelVersion -eq '1.0.35.12' -and
+        ($releaseNotes.Text.IndexOf('内核版本 1.0.35.11') -lt 0 -or
+         $releaseNotes.Text.IndexOf('内核版本 1.0.35.12') -le $releaseNotes.Text.IndexOf('新增功能') -or
+         $releaseNotes.Text.IndexOf('内核版本 1.0.35.12') -ge $releaseNotes.Text.IndexOf('安装方式'))) {
+        throw 'The previous kernel notes must remain above the new entry and installation instructions.'
+    }
     if (-not $releaseNotes -or -not $releaseNotes.Visible -or -not $releaseNotes.ReadOnly -or
         $releaseNotes.ScrollBars -ne 'Vertical' -or $releaseNotes.Text.Contains('###') -or
         $releaseNotes.Text.Contains('**') -or $releaseNotes.Text.IndexOf('新增功能') -lt 0 -or
         $releaseNotes.Text.IndexOf('安装方式') -le $releaseNotes.Text.IndexOf('新增功能') -or
-        ($releaseNotes.Text.Contains('Bug 修复') -and $releaseNotes.Text.IndexOf('Bug 修复') -le $releaseNotes.Text.IndexOf('新增功能')) -or
+        ($releaseNotes.Text.Contains('Bug 修复') -and $releaseNotes.Text.IndexOf('Bug 修复') -ge $releaseNotes.Text.IndexOf('安装方式')) -or
         ($kernelVersion -eq '1.0.35.10' -and (!$releaseNotes.Text.Contains('接入酷狗音乐') -or $releaseNotes.Text.Contains('本地测试') -or $releaseNotes.Text.Contains('Bug 修复'))) -or
         -not $releaseNotes.Text.TrimEnd().EndsWith('SmartScreen 仍可能提示。')) { throw 'Complete, ordered release notes were not displayed.' }
     $nav[0].PerformClick()
