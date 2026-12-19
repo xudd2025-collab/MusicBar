@@ -25,7 +25,7 @@ namespace MusicBar
         private DateTime validUntil, started, applied;
         private int appliedPosition = -1;
         private string mediaKey = "", credits = "";
-        private DateTime nextCaptionRead, nextDurationRead, creditsSince;
+        private DateTime nextCaptionRead, nextDurationRead, creditsSince, nextBarProbe, quickReadUntil;
         private int duration;
 
         internal static string SessionArtist(string value)
@@ -126,10 +126,11 @@ namespace MusicBar
             bool missing = string.IsNullOrWhiteSpace(track.Artist);
             if (mediaKey != key || restart || (missing || credits.Length == 0) && track.TimestampUtc >= nextCaptionRead)
             {
+                if (mediaKey != key || restart) quickReadUntil = track.TimestampUtc.AddSeconds(5);
                 if (restart || mediaKey.Length > 0 && mediaKey != key) creditsSince = track.TimestampUtc;
                 mediaKey = key;
                 credits = ReadCaptionArtist(track);
-                nextCaptionRead = track.TimestampUtc.AddSeconds(2);
+                nextCaptionRead = track.TimestampUtc.AddMilliseconds(track.TimestampUtc < quickReadUntil ? 250 : 2000);
             }
             if (credits.Length == 0 && missing)
                 credits = CheckpointArtist(track, sample, creditsSince);
@@ -227,7 +228,7 @@ namespace MusicBar
         internal void Update(Session source, MusicSnapshot track)
         {
             long restart;
-            bool readDuration;
+            bool readDuration, probeBar;
             Checkpoint sample;
             lock (gate)
             {
@@ -245,21 +246,32 @@ namespace MusicBar
                 if (previous == null || previous.PlaybackKey != track.PlaybackKey)
                 {
                     duration = 0;
-                    nextDurationRead = DateTime.MinValue;
+                    nextDurationRead = nextBarProbe = DateTime.MinValue;
                 }
                 readDuration = track.TimestampUtc >= nextDurationRead || restart != 0;
+                probeBar = duration == 0 && track.TimestampUtc >= nextBarProbe;
+                if (probeBar) nextBarProbe = track.TimestampUtc.AddMilliseconds(track.TimestampUtc < quickReadUntil ? 450 : 2000);
             }
             // Cross-process calls must not hold the lock used by shutdown.
             var bar = KuGouTransport.Read(track, readDuration);
+            // The window caption can lag behind the playback bar on a track change.
+            // Only the read path may complete a leading artist from the player link.
+            if (bar == null && probeBar) bar = KuGouTransport.ReadCurrentBar(track);
             lock (gate)
             {
                 if (disposed || !object.Equals(session, source)) return;
                 track.TimestampUtc = DateTime.UtcNow;
                 if (bar != null)
                 {
+                    if (!string.IsNullOrEmpty(bar.ConfirmedArtist) && bar.ConfirmedArtist != track.Artist)
+                    {
+                        track.KuGouLeadArtist = track.Artist;
+                        track.Artist = credits = bar.ConfirmedArtist;
+                    }
                     // Drop a cached duration if a fresh queue read is ambiguous.
                     if (readDuration || bar.Duration > 0) duration = bar.Duration;
-                    if (readDuration) nextDurationRead = track.TimestampUtc.AddSeconds(duration > 0 ? 30 : 3);
+                    if (readDuration) nextDurationRead = track.TimestampUtc.AddMilliseconds(duration > 0 ? 30000 :
+                        track.TimestampUtc < quickReadUntil ? 650 : 3000);
                     track.KuGouFraction = bar.Fraction;
                     track.KuGouPreviewSeconds = bar.Preview;
                     track.KuGouFavorite = bar.Favorite;
@@ -366,7 +378,7 @@ namespace MusicBar
                 previous = null;
                 mediaKey = credits = "";
                 nextCaptionRead = creditsSince = DateTime.MinValue;
-                nextDurationRead = DateTime.MinValue;
+                nextDurationRead = nextBarProbe = DateTime.MinValue;
                 duration = 0;
                 checkpoint = null;
                 applied = started = validUntil = DateTime.MinValue;

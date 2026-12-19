@@ -1,16 +1,16 @@
 {
   "version": "1.0.35",
-  "build": 10,
-  "notes": "### 内核版本 1.0.35.10\n\n### 新增功能\n\n- **接入酷狗音乐**。在「播放概览」启用酷狗音乐，即可在任务栏和桌面卡片查看封面、歌名、歌手和同步歌词。多款播放器同时播放时，可选择「优先酷狗音乐」。\n- **播放控制与收藏**。在卡片上暂停、继续播放或切歌。识别到酷狗播放栏和歌曲时长后，可拖动进度条跳转。登录酷狗后可使用「我喜欢」，取消收藏前会提示确认。\n- **外语歌曲与中文译文**。先显示原词，找到时间点匹配的双语歌词后自动显示译文。已缓存的单语歌词也会在联网播放时补查。没有可靠译文时继续显示原词。\n- **歌词匹配与缓存**。切歌时核对歌手、专辑、时长和录音版本。遇到同一首歌的多条记录时，比对歌词和时间点。匹配成功后，离线也能使用已缓存的歌词。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
+  "build": 11,
+  "notes": "### 内核版本 1.0.35.11\n\n### Bug 修复\n\n- **酷狗歌词匹配**。兼容酷狗与歌词源使用不同专辑名、歌手重音符号或署名顺序的情况。只有完整歌名、全部歌手、曲长和多份歌词时间轴同时核对通过时才会采用结果，Live、Remix 等不同录音仍会单独区分。\n\n### 新增功能\n\n- **接入酷狗音乐**。在「播放概览」启用酷狗音乐，即可在任务栏和桌面卡片查看封面、歌名、歌手和同步歌词。多款播放器同时播放时，可选择「优先酷狗音乐」。\n- **播放控制与收藏**。在卡片上暂停、继续播放或切歌。识别到酷狗播放栏和歌曲时长后，可拖动进度条跳转。登录酷狗后可使用「我喜欢」，取消收藏前会提示确认。\n- **外语歌曲与中文译文**。先显示原词，找到时间点匹配的双语歌词后自动显示译文。已缓存的单语歌词也会在联网播放时补查。没有可靠译文时继续显示原词。\n- **歌词匹配与缓存**。切歌时核对歌手、专辑、时长和录音版本。遇到同一首歌的多条记录时，比对歌词和时间点。匹配成功后，离线也能使用已缓存的歌词。\n\n### 安装方式\n\n- 可在软件内点击「检查更新 → 下载并安装」，也可从 GitHub 下载单文件安装版。首次使用时请按 Windows 提示确认 MusicBar 的自签名证书。SmartScreen 仍可能提示。",
   "release_url": "https://github.com/xudd2025-collab/MusicBar/releases/tag/v1.0.35",
   "installer": {
     "name": "MusicBar-Setup-1.0.35.exe",
-    "sha256": "e3fb017c2e147d50d1d0a0e36356e2dc9d2b10a84f2577ee5dacf1c71c2d1cd4",
+    "sha256": "d02ae35ae1c76a4cde12188bbade9c05bc047f82b1816b8f21da00231f7c44a1",
     "urls": [
       "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Setup-1.0.35.exe",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/build-10/MusicBar-Setup-1.0.35.exe",
-      "https://api.github.com/repos/xudd2025-collab/MusicBar/releases/assets/906578827",
-      "https://api.github.com/repos/xudd2025-collab/MusicBar/contents/releases/v1.0.35/build-10/MusicBar-Setup-1.0.35.exe?ref=updates"
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/MusicBar-Setup-1.0.35.exe",
+      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe",
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe"
     ]
   }
 }

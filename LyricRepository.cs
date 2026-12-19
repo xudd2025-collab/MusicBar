@@ -589,27 +589,18 @@ namespace MusicBar
             string queryTitle = song.Player == MusicPlayer.QQMusic ? QQSearchTitle(song.Title) : song.Title;
             string queryArtist = song.Player == MusicPlayer.QQMusic ? TrimQQArtistDisplayNames(song.Artist) : song.Artist;
             string query = queryTitle + (string.IsNullOrWhiteSpace(queryArtist) ? "" : " " + queryArtist);
-            if (song.Player == MusicPlayer.Bodian || song.Player == MusicPlayer.KuGou)
+            if (song.Player == MusicPlayer.KuGou)
+                return await FindKuGouAsync(song, query, token, generation).ConfigureAwait(false);
+            if (song.Player == MusicPlayer.Bodian)
             {
                 LookupResult match = null;
-                // Try the synced text included in LRCLIB search before waiting
-                // for a potentially login-restricted QQ search on KuGou.
-                var providers = song.Player == MusicPlayer.KuGou
-                    ? new[] { MusicPlayer.NetEase, MusicPlayer.LrcLib, MusicPlayer.QQMusic }
-                    : new[] { MusicPlayer.NetEase, MusicPlayer.QQMusic, MusicPlayer.LrcLib };
-                foreach (MusicPlayer source in providers)
+                foreach (MusicPlayer source in new[] { MusicPlayer.NetEase, MusicPlayer.QQMusic, MusicPlayer.LrcLib })
                 {
                     using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
                     {
                         timeout.CancelAfter(TimeSpan.FromSeconds(5));
                         string search = source == MusicPlayer.NetEase ? query : queryTitle;
                         var lookup = await LookupAsync(song, search, timeout.Token, token, generation, source).ConfigureAwait(false);
-                        if (song.Player == MusicPlayer.KuGou && lookup.HasTimedLyrics)
-                        {
-                            var original = FinishLookup(song, lookup, generation);
-                            StartKuGouTranslation(song, lookup.Song, original, token, generation);
-                            return original;
-                        }
                         if (lookup.HasTimedLyrics && lookup.Document.HasTranslation) return FinishLookup(song, lookup, generation);
                         if (match == null || !match.HasTimedLyrics && (lookup.Document != null || match.Failure != null && lookup.Failure == null)) match = lookup;
                     }
@@ -692,10 +683,59 @@ namespace MusicBar
 
         private sealed class LookupResult
         {
+            internal MusicPlayer Provider;
+            internal List<LyricSearchResult> SearchPage;
             internal LyricDocument Document;
             internal LyricSearchResult Song;
             internal InvalidOperationException Failure;
             internal bool HasTimedLyrics { get { return Document != null && Document.HasTimedLyrics; } }
+        }
+
+        private async Task<LyricDocument> FindKuGouAsync(MusicSnapshot song, string query, CancellationToken token, int generation)
+        {
+            // Give a fast bilingual response a short head start. All sources share
+            // one deadline, and only the winning lookup can bind this recording.
+            using (var search = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token))
+            {
+                search.CancelAfter(TimeSpan.FromSeconds(5));
+                var pending = new List<Task<LookupResult>>();
+                var pages = new Dictionary<MusicPlayer, List<LyricSearchResult>>();
+                LookupResult fallback = null;
+                try
+                {
+                    var first = LookupAsync(song, query, search.Token, token, generation, MusicPlayer.NetEase);
+                    pending.Add(first);
+                    if (!first.IsCompleted) await Task.WhenAny(first, Task.Delay(150, search.Token)).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    if (!first.IsCompleted || !(await first.ConfigureAwait(false)).HasTimedLyrics)
+                    {
+                        pending.Add(LookupAsync(song, song.Title, search.Token, token, generation, MusicPlayer.QQMusic));
+                        pending.Add(LookupAsync(song, song.Title, search.Token, token, generation, MusicPlayer.LrcLib));
+                    }
+                    while (pending.Count > 0)
+                    {
+                        var completed = await Task.WhenAny(pending).ConfigureAwait(false);
+                        pending.Remove(completed);
+                        var result = await completed.ConfigureAwait(false);
+                        token.ThrowIfCancellationRequested();
+                        if (result.SearchPage != null) pages[result.Provider] = result.SearchPage;
+                        if (result.HasTimedLyrics)
+                        {
+                            var original = FinishLookup(song, result, generation);
+                            StartKuGouTranslation(song, result.Song, original, token, generation, pages);
+                            return original;
+                        }
+                        if (fallback == null || result.Document != null || fallback.Failure != null && result.Failure == null)
+                            fallback = result;
+                    }
+                    return FinishLookup(song, fallback, generation);
+                }
+                finally
+                {
+                    search.Cancel();
+                    foreach (var task in pending) ObserveLookup(task);
+                }
+            }
         }
 
         private async Task<LookupResult> LookupQQCatalogAsync(MusicSnapshot observed,
@@ -879,13 +919,15 @@ namespace MusicBar
         private async Task<LookupResult> LookupAsync(MusicSnapshot song, string query,
             CancellationToken requestToken, CancellationToken translationToken, int generation, MusicPlayer provider = MusicPlayer.None)
         {
-            LookupResult result = new LookupResult();
+            LookupResult result = new LookupResult { Provider = provider };
             try
             {
                 MusicSnapshot observed = song;
                 bool kuGouWithoutDuration = song.Player == MusicPlayer.KuGou && song.DurationSeconds <= 0;
                 if (provider != MusicPlayer.None) { song = song.Copy(); song.Player = provider; }
                 List<LyricSearchResult> results = await SearchAsync(song.Player, query, requestToken).ConfigureAwait(false);
+                if (observed.Player == MusicPlayer.KuGou && (provider == MusicPlayer.NetEase ||
+                    provider == MusicPlayer.QQMusic && query == QQSearchTitle(song.Title))) result.SearchPage = results;
                 List<LyricSearchResult> allResults = results;
                 if (provider != MusicPlayer.None && !string.IsNullOrWhiteSpace(song.Album))
                     results = results.FindAll(candidate => DisplayAlbumMatches(song.Album, candidate, false));
@@ -899,6 +941,17 @@ namespace MusicBar
                     result.Song = SharedKuGouTiming(song, results);
                 bool useSearchTiming = false;
                 bool kuGouSearch = observed.Player == MusicPlayer.KuGou && !string.IsNullOrWhiteSpace(song.Artist);
+                if (result.Song == null && kuGouSearch && provider == MusicPlayer.LrcLib && !kuGouWithoutDuration)
+                {
+                    result.Song = CorroboratedKuGouTiming(observed, allResults);
+                    if (result.Song == null)
+                    {
+                        var verified = await CorroborateKuGouTimingAsync(observed, allResults,
+                            requestToken, translationToken, generation).ConfigureAwait(false);
+                        if (verified != null) result = verified;
+                    }
+                    useSearchTiming = result.Song != null && result.Document == null;
+                }
                 if (result.Song == null && kuGouSearch && provider == MusicPlayer.LrcLib)
                 {
                     // A title-only page can be filled entirely with unrelated artists.
@@ -915,6 +968,17 @@ namespace MusicBar
                         result.Song = SelectAutomaticMatch(song, results);
                         if (result.Song == null && kuGouWithoutDuration)
                             result.Song = SharedKuGouTiming(song, results);
+                        else if (result.Song == null)
+                        {
+                            result.Song = CorroboratedKuGouTiming(observed, allResults);
+                            if (result.Song == null)
+                            {
+                                var verified = await CorroborateKuGouTimingAsync(observed, allResults,
+                                    requestToken, translationToken, generation).ConfigureAwait(false);
+                                if (verified != null) result = verified;
+                            }
+                            useSearchTiming = result.Song != null && result.Document == null;
+                        }
                     }
                 }
                 if (result.Song == null && kuGouSearch && (provider == MusicPlayer.NetEase || provider == MusicPlayer.LrcLib) &&
@@ -933,6 +997,23 @@ namespace MusicBar
                     else if (results.Count > 1 && provider == MusicPlayer.NetEase &&
                         results.TrueForAll(item => MatchesKuGouEdition(observed, item)))
                         result = await VerifyKuGouRecordingsAsync(results, requestToken, translationToken, generation).ConfigureAwait(false);
+                }
+                if (result.Song == null && kuGouSearch && song.DurationSeconds > 0 && !string.IsNullOrWhiteSpace(song.Album))
+                {
+                    // Prefer literal titles. Never resolve an ambiguous literal match by
+                    // switching to a less specific name or by trusting the search rank.
+                    string originalTitle = KuGouOriginalTitle(observed.Title);
+                    if (originalTitle.Length > 0 && !results.Exists(item => SelectAutomaticMatch(song, new[] { item }) != null))
+                    {
+                        var alternatives = allResults.FindAll(item => MatchesKuGouDisplayRecording(observed, item));
+                        if (alternatives.Count == 0 && provider == MusicPlayer.NetEase && originalTitle.Length <= 200)
+                        {
+                            var extra = await SearchAsync(provider, originalTitle, requestToken).ConfigureAwait(false);
+                            alternatives = extra.FindAll(item => MatchesKuGouDisplayRecording(observed, item));
+                        }
+                        if (alternatives.Count == 1) result.Song = alternatives[0];
+                        results = alternatives;
+                    }
                 }
                 StringBuilder sample = new StringBuilder();
                 for (int i = 0; i < results.Count && i < 5; i++)
@@ -978,14 +1059,48 @@ namespace MusicBar
                 @"\((?:DELUXE(?: VERSION| EDITION)?|EXPANDED (?:VERSION|EDITION)|STANDARD EDITION|豪华版|豪華版|扩展版|擴展版|标准版|標準版)\)\z", "");
         }
 
+        // KuGou may append a Chinese display translation to a foreign title.
+        // Preserve all edition labels, including those elsewhere in the title.
+        private static string KuGouOriginalTitle(string title)
+        {
+            string full = Clean(title).Normalize(NormalizationForm.FormKC);
+            var suffix = Regex.Match(full, @"\A(?<original>.+?)\s*\((?<translation>[\u3400-\u9fff·，。！？、\s]+)\)\z");
+            if (!suffix.Success || HasRecordingQualifier(suffix.Groups["translation"].Value)) return "";
+            string original = suffix.Groups["original"].Value.Trim();
+            if (!Regex.IsMatch(original, @"\p{L}") || Regex.IsMatch(original, @"[\u3400-\u9fff]") ||
+                Normalize(QQSearchTitle(full)) != Normalize(original)) return "";
+            return original;
+        }
+
+        private static bool SameKuGouArtistAndDuration(MusicSnapshot observed, LyricSearchResult candidate)
+        {
+            if (observed.Player != MusicPlayer.KuGou || !(observed.DurationSeconds > 0 && observed.DurationSeconds <= 86400 &&
+                candidate.DurationSeconds > 0 && Math.Abs(observed.DurationSeconds - candidate.DurationSeconds) <= 1)) return false;
+            string artist = ArtistSignature(observed.Artist);
+            return artist.Length > 0 && artist == ArtistSignature(candidate.Artist);
+        }
+
+        internal static bool MatchesKuGouDisplayRecording(MusicSnapshot observed, LyricSearchResult candidate)
+        {
+            if ((candidate.Player != MusicPlayer.NetEase && candidate.Player != MusicPlayer.QQMusic && candidate.Player != MusicPlayer.LrcLib) ||
+                string.IsNullOrWhiteSpace(observed.Album) || Normalize(observed.Album) != Normalize(candidate.Album) ||
+                !SameKuGouArtistAndDuration(observed, candidate)) return false;
+            string original = KuGouOriginalTitle(observed.Title);
+            if (original.Length == 0) return false;
+            string title = Normalize(candidate.Title);
+            if (title == Normalize(original)) return true;
+            // Some catalogues keep both names but omit the parentheses.
+            string full = Clean(observed.Title).Normalize(NormalizationForm.FormKC);
+            return title == Normalize(original + " " + full.Substring(full.LastIndexOf('(') + 1).TrimEnd(')').Trim());
+        }
+
         private static bool MatchesKuGouEdition(MusicSnapshot observed, LyricSearchResult candidate)
         {
-            if (observed.Player != MusicPlayer.KuGou || (candidate.Player != MusicPlayer.NetEase && candidate.Player != MusicPlayer.LrcLib) ||
-                !(observed.DurationSeconds > 0 && observed.DurationSeconds <= 86400 && candidate.DurationSeconds > 0 &&
-                    Math.Abs(observed.DurationSeconds - candidate.DurationSeconds) <= 1)) return false;
-            string album = AlbumWithoutEdition(observed.Album), artist = ArtistSignature(observed.Artist);
-            return album.Length > 0 && album == AlbumWithoutEdition(candidate.Album) && artist.Length > 0 &&
-                artist == ArtistSignature(candidate.Artist) && Normalize(observed.Title) == Normalize(candidate.Title);
+            if ((candidate.Player != MusicPlayer.NetEase && candidate.Player != MusicPlayer.LrcLib) ||
+                !SameKuGouArtistAndDuration(observed, candidate)) return false;
+            string album = AlbumWithoutEdition(observed.Album);
+            return album.Length > 0 && album == AlbumWithoutEdition(candidate.Album) &&
+                Normalize(observed.Title) == Normalize(candidate.Title);
         }
 
         private async Task<LookupResult> VerifyKuGouRecordingsAsync(List<LyricSearchResult> versions,
@@ -1083,15 +1198,12 @@ namespace MusicBar
         // name can locate another provider's entry, but cannot prove a match alone.
         internal static bool KuGouTranslationCandidate(MusicSnapshot track, LyricSearchResult candidate)
         {
-            if (track.Player != MusicPlayer.KuGou ||
-                (candidate.Player != MusicPlayer.QQMusic && candidate.Player != MusicPlayer.NetEase) ||
-                !(track.DurationSeconds > 0 && track.DurationSeconds <= 86400 && candidate.DurationSeconds > 0 &&
-                  Math.Abs(track.DurationSeconds - candidate.DurationSeconds) <= 1) ||
-                string.IsNullOrWhiteSpace(track.Album) || string.IsNullOrWhiteSpace(candidate.Album) ||
-                ArtistSignature(track.Artist).Length == 0 || ArtistSignature(track.Artist) != ArtistSignature(candidate.Artist)) return false;
+            if ((candidate.Player != MusicPlayer.QQMusic && candidate.Player != MusicPlayer.NetEase) ||
+                !SameKuGouArtistAndDuration(track, candidate) || string.IsNullOrWhiteSpace(track.Album) ||
+                string.IsNullOrWhiteSpace(candidate.Album)) return false;
             string title = Normalize(track.Title), name = Normalize(candidate.Title);
             if (AlbumWithoutEdition(track.Album) == AlbumWithoutEdition(candidate.Album))
-                return title == name || Normalize(QQSearchTitle(track.Title)) == name;
+                return title == name || Normalize(QQSearchTitle(track.Title)) == name || MatchesKuGouDisplayRecording(track, candidate);
             // A single may appear only on a compilation. Require the exact
             // display translation published by the provider in that case.
             return Normalize(track.Album) == name && title != name && !HasRecordingQualifier(candidate.Album) &&
@@ -1129,9 +1241,9 @@ namespace MusicBar
         }
 
         private async Task<LookupResult> FindKuGouTranslationAsync(MusicSnapshot track, LyricDocument original,
-            MusicPlayer player, string query, CancellationToken token, int generation)
+            MusicPlayer player, string query, CancellationToken token, int generation, List<LyricSearchResult> existingPage)
         {
-            var rows = await SearchAsync(player, query, token).ConfigureAwait(false);
+            var rows = existingPage ?? await SearchAsync(player, query, token).ConfigureAwait(false);
             var candidates = rows.FindAll(row => KuGouTranslationCandidate(track, row));
             candidates.Sort((x, y) => string.CompareOrdinal(x.Id, y.Id));
             var sameAlbum = candidates.FindAll(row => Normalize(track.Album) == Normalize(row.Album));
@@ -1161,7 +1273,7 @@ namespace MusicBar
         }
 
         private void StartKuGouTranslation(MusicSnapshot observed, LyricSearchResult source, LyricDocument original,
-            CancellationToken token, int generation)
+            CancellationToken token, int generation, Dictionary<MusicPlayer, List<LyricSearchResult>> pages = null)
         {
             if (!completeTranslations || observed.Player != MusicPlayer.KuGou || source.Player == MusicPlayer.QQMusic ||
                 !original.HasTimedLyrics || original.HasTranslation || string.IsNullOrWhiteSpace(observed.Album) ||
@@ -1197,8 +1309,10 @@ namespace MusicBar
                                 {
                                     string query = player == MusicPlayer.QQMusic ? title : track.Title + " " + track.Artist;
                                     if (query.Length > 200) continue;
+                                    List<LyricSearchResult> page = null;
+                                    if (pages != null) pages.TryGetValue(player, out page);
                                     var best = await FindKuGouTranslationAsync(track, original, player, query,
-                                        timeout.Token, generation).ConfigureAwait(false);
+                                        timeout.Token, generation, page).ConfigureAwait(false);
                                     if (best == null) continue;
                                     timeout.Token.ThrowIfCancellationRequested();
                                     // Swap the entire paired document. Never attach a translation by row
@@ -1220,6 +1334,98 @@ namespace MusicBar
                     }
                 }
             });
+        }
+
+        // A search page can already contain multiple full transcriptions for
+        // the same recording. Only short rounding differences are acceptable.
+        internal static LyricSearchResult CorroboratedKuGouTiming(MusicSnapshot song, List<LyricSearchResult> results)
+        {
+            bool crossAlbum;
+            var rows = FindKuGouCorroborationRows(song, results, out crossAlbum);
+            if (rows.Count < 2 || rows.Count > 12) return null;
+            rows.Sort((a, b) => a.DurationSeconds.CompareTo(b.DurationSeconds));
+            if (rows[rows.Count - 1].DurationSeconds - rows[0].DurationSeconds > .25) return null;
+            LyricDocument first = null;
+            foreach (var row in rows)
+            {
+                if (crossAlbum && string.IsNullOrWhiteSpace(row.Album)) return null;
+                if (string.IsNullOrWhiteSpace(row.SyncedLyrics)) return null;
+                var doc = LrcParser.Parse(row.SyncedLyrics);
+                if (first == null) first = doc;
+                else if (!TimelinesAgree(first, doc, true)) return null;
+            }
+            return rows[0];
+        }
+
+        private static List<LyricSearchResult> FindKuGouCorroborationRows(MusicSnapshot song,
+            List<LyricSearchResult> results, out bool crossAlbum)
+        {
+            crossAlbum = false;
+            if (song == null || results == null) return new List<LyricSearchResult>();
+            string title = Normalize(song.Title), album = Normalize(song.Album);
+            var rows = results.FindAll(item => item.Player == MusicPlayer.LrcLib && Normalize(item.Title) == title &&
+                Normalize(item.Album) == album && SameKuGouArtistAndDuration(song, item));
+            if (rows.Count < 2)
+            {
+                // KuGou and lyric catalogues may use different album labels for
+                // the same studio recording. Require corroborating timed copies.
+                if (HasRecordingQualifier(song.Title) || HasRecordingQualifier(song.Album)) return new List<LyricSearchResult>();
+                rows = results.FindAll(item => item.Player == MusicPlayer.LrcLib && Normalize(item.Title) == title &&
+                    SameKuGouArtistAndDuration(song, item) && !HasRecordingQualifier(item.Album));
+                crossAlbum = true;
+            }
+            if (crossAlbum) rows = SelectKuGouDurationCluster(rows);
+            return rows;
+        }
+
+        private static List<LyricSearchResult> SelectKuGouDurationCluster(List<LyricSearchResult> rows)
+        {
+            if (rows == null || rows.Count < 3) return rows ?? new List<LyricSearchResult>();
+            List<LyricSearchResult> best = null;
+            bool tie = false;
+            foreach (var seed in rows)
+            {
+                var cluster = rows.FindAll(item => Math.Abs(item.DurationSeconds - seed.DurationSeconds) <= .25);
+                if (best == null || cluster.Count > best.Count)
+                {
+                    best = cluster;
+                    tie = false;
+                }
+                else if (cluster.Count == best.Count)
+                {
+                    bool same = cluster.Count == best.Count;
+                    if (same)
+                        foreach (var item in cluster)
+                            if (!best.Exists(previous => previous.Id == item.Id)) { same = false; break; }
+                    if (!same) tie = true;
+                }
+            }
+            return best != null && !tie ? best : rows;
+        }
+
+        private async Task<LookupResult> CorroborateKuGouTimingAsync(MusicSnapshot song,
+            List<LyricSearchResult> results, CancellationToken requestToken,
+            CancellationToken translationToken, int generation)
+        {
+            bool crossAlbum;
+            var rows = FindKuGouCorroborationRows(song, results, out crossAlbum);
+            if (rows.Count < 2 || rows.Count > 12) return null;
+            rows.Sort((a, b) => a.DurationSeconds.CompareTo(b.DurationSeconds));
+            if (rows[rows.Count - 1].DurationSeconds - rows[0].DurationSeconds > .25) return null;
+            var checkedLyrics = new List<LookupResult>();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                requestToken.ThrowIfCancellationRequested();
+                LyricDocument document;
+                try { document = await FetchAsync(rows[i], requestToken, translationToken, generation).ConfigureAwait(false); }
+                catch (InvalidOperationException) { continue; }
+                if (document == null || !document.HasTimedLyrics) continue;
+                var current = new LookupResult { Provider = MusicPlayer.LrcLib, Song = rows[i], Document = document };
+                foreach (var previous in checkedLyrics)
+                    if (TimelinesAgree(previous.Document, document, true)) return current;
+                checkedLyrics.Add(current);
+            }
+            return null;
         }
 
         // LRCLIB can list several encodings with identical timed text but
@@ -1727,11 +1933,24 @@ namespace MusicBar
             List<string> artists = new List<string>();
             foreach (string piece in ArtistSeparator.Split(Clean(text)))
             {
-                string artist = Normalize(piece);
+                string artist = NormalizeArtistPart(piece);
                 if (artist.Length > 0 && !artists.Contains(artist)) artists.Add(artist);
             }
             artists.Sort(StringComparer.Ordinal);
             return string.Join("|", artists);
+        }
+
+        private static string NormalizeArtistPart(string text)
+        {
+            string value = Normalize(text).Normalize(NormalizationForm.FormD);
+            StringBuilder result = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) continue;
+                if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF') continue;
+                result.Append(c);
+            }
+            return result.ToString().Normalize(NormalizationForm.FormKC);
         }
         internal static string TrimQQArtistDisplayNames(string text)
         {
@@ -1808,7 +2027,8 @@ namespace MusicBar
                 Player = chosen.Player, Title = observed.Title, Artist = observed.Artist,
                 Album = observed.Album, DurationSeconds = observed.DurationSeconds
             };
-            return SelectAutomaticMatch(recording, new[] { chosen }, observed.Player == MusicPlayer.QQMusic) == chosen;
+            return SelectAutomaticMatch(recording, new[] { chosen }, observed.Player == MusicPlayer.QQMusic) == chosen ||
+                (observed.Player == MusicPlayer.KuGou && MatchesKuGouDisplayRecording(observed, chosen));
         }
 
         private static bool HasKuGouRecording(MusicSnapshot observed)

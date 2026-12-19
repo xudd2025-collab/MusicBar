@@ -668,6 +668,11 @@ namespace MusicBar
             Check(KuGouTransport.BarMatches(live, "星光 (Live) - 小林") &&
                 !KuGouTransport.BarMatches(live, "星光 - 小林") && !KuGouTransport.BarMatches(live, "星光 (Live) - 小李"),
                 "require the exact versioned song and artist on the playback bar");
+            Check(KuGouTransport.BarArtist(live, "星光 (Live) - 小林、Mira", true) == "小林、Mira" &&
+                !KuGouTransport.BarMatches(live, "星光 (Live) - 小林、Mira"), "only passive reads can complete leading credits");
+            Check(KuGouTransport.BarArtist(live, "星光 - 小林、Mira", true) == "" &&
+                KuGouTransport.BarArtist(live, "星光 (Live) - Mira、小林", true) == "" &&
+                KuGouTransport.BarArtist(live, "星光 (Live) - 小林子、Mira", true) == "", "reject stale credits and partial artist names");
             Check(KuGouTransport.FavoriteFromButton("我喜欢", 1048576) == DesktopFavoriteState.NotFavorited &&
                 KuGouTransport.FavoriteFromButton("设置喜欢程度", 1048580) == DesktopFavoriteState.Favorited,
                 "logged-in KuGou heart before and after adding to favorites");
@@ -735,6 +740,7 @@ namespace MusicBar
             internal string Title, Artist;
             internal string TimedText, Translation;
             internal object[] NetEaseSongs = new object[0];
+            internal string NetEaseQuery;
             internal string DuplicateTimeline;
             internal bool SawQuery;
             internal Func<string, object[]> SearchResults;
@@ -745,7 +751,10 @@ namespace MusicBar
                 if (request.RequestUri.Host == "music.163.com" && path == "/api/song/lyric")
                     body = new JavaScriptSerializer().Serialize(new { code = 200, lrc = new { lyric = TimedText }, tlyric = new { lyric = Translation } });
                 else if (request.RequestUri.Host == "music.163.com")
-                    body = new JavaScriptSerializer().Serialize(new { code = 200, result = new { songs = NetEaseSongs } });
+                {
+                    bool matches = NetEaseQuery == null || Uri.UnescapeDataString(request.RequestUri.Query).StartsWith("?s=" + NetEaseQuery + "&", StringComparison.Ordinal);
+                    body = new JavaScriptSerializer().Serialize(new { code = 200, result = new { songs = matches ? NetEaseSongs : new object[0] } });
+                }
                 else if (request.RequestUri.Host == "lrclib.net" && path == "/api/search")
                 {
                     string query = Uri.UnescapeDataString(request.RequestUri.Query.Substring(3));
@@ -812,8 +821,131 @@ namespace MusicBar
                 await KuGouDeluxeChecks(root).ConfigureAwait(false);
                 await KuGouEditionChecks(root).ConfigureAwait(false);
                 await KuGouTranslationChecks(root).ConfigureAwait(false);
+                await KuGouDisplayNameChecks(root).ConfigureAwait(false);
+                await KuGouSpeedChecks(root).ConfigureAwait(false);
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private sealed class SlowProviderFixture : HttpMessageHandler
+        {
+            internal int Searches;
+            internal readonly TaskCompletionSource<bool> Cancelled = new TaskCompletionSource<bool>();
+            internal const string Text = "[00:03]First line\n[00:11]Second line\n[00:21]Third line\n[00:34]Fourth line\n[01:50]Fifth line\n[02:14]Last line";
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                if (request.RequestUri.Host == "music.163.com")
+                {
+                    try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
+                    finally { Cancelled.TrySetResult(true); }
+                }
+                if (request.RequestUri.Host != "lrclib.net" || request.RequestUri.AbsolutePath != "/api/search")
+                    throw new InvalidOperationException("Unavailable provider");
+                Interlocked.Increment(ref Searches);
+                var rows = new[] {
+                    new { id = 71, trackName = "Sky", artistName = "Mira feat. Sol", albumName = "Day", duration = 180.23, syncedLyrics = Text },
+                    new { id = 72, trackName = "Sky", artistName = "Mira、Sol", albumName = "Day", duration = 180.25, syncedLyrics = Text }
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new JavaScriptSerializer().Serialize(rows)) };
+            }
+        }
+
+        private static async Task KuGouSpeedChecks(string root)
+        {
+            var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "Sky", Artist = "Mira、Sol", Album = "Day", DurationSeconds = 180 };
+            var slow = new SlowProviderFixture();
+            using (var repo = new LyricRepository(Path.Combine(root, "parallel"), slow))
+            {
+                var lookup = repo.FindAsync(song, CancellationToken.None);
+                Check(await Task.WhenAny(lookup, Task.Delay(2000)).ConfigureAwait(false) == lookup, "a slow source does not block another timed result");
+                var doc = await lookup.ConfigureAwait(false);
+                Check(doc != null && doc.HasTimedLyrics && slow.Searches == 1 && slow.Cancelled.Task.IsCompleted,
+                    "verified first-page duplicates avoid another search and cancel the slow request");
+                Check(repo.FindCached(song) != null && slow.Searches == 1, "first successful response is bound for replay");
+            }
+            Func<string, double, string, LyricSearchResult> row = (id, duration, lrc) => new LyricSearchResult {
+                Player = MusicPlayer.LrcLib, Id = id, Title = song.Title, Artist = song.Artist, Album = song.Album,
+                DurationSeconds = duration, SyncedLyrics = lrc };
+            const string text = SlowProviderFixture.Text;
+            var rows = new List<LyricSearchResult> { row("1", 180, text), row("2", 180.031, text) };
+            Check(LyricRepository.CorroboratedKuGouTiming(song, rows) != null, "small duration rounding with identical timelines");
+            rows.Add(row("3", 180, text.Replace("00:", "01:")));
+            Check(LyricRepository.CorroboratedKuGouTiming(song, rows) == null, "a conflicting timeline blocks a fast match");
+            rows[2] = row("3", 180.55, text);
+            Check(LyricRepository.CorroboratedKuGouTiming(song, rows) == null, "do not combine different recording lengths");
+            rows.RemoveAt(2);
+            rows[1].Artist = "Mira";
+            Check(LyricRepository.CorroboratedKuGouTiming(song, rows) == null, "a lead credit does not confirm a collaboration");
+            var crossAlbum = new List<LyricSearchResult> {
+                row("4", 180, text), row("5", 180.031, text) };
+            crossAlbum[0].Album = "Take Me Hand";
+            crossAlbum[1].Album = "Cherish";
+            Check(LyricRepository.CorroboratedKuGouTiming(song, crossAlbum) != null,
+                "matching timed copies can survive a provider album label change");
+            crossAlbum[1].SyncedLyrics = text.Replace("00:", "01:");
+            Check(LyricRepository.CorroboratedKuGouTiming(song, crossAlbum) == null,
+                "cross album metadata cannot override conflicting timelines");
+            var artistDrift = new List<LyricSearchResult> {
+                new LyricSearchResult { Player = MusicPlayer.LrcLib, Id = "6", Title = "Take Me Hand",
+                    Artist = "Daishi Dance feat. Cecile Corbel", Album = "Take Me Hand", DurationSeconds = 180, SyncedLyrics = text },
+                new LyricSearchResult { Player = MusicPlayer.LrcLib, Id = "7", Title = "Take Me Hand",
+                    Artist = "DAISHI DANCE、Cécile Corbel", Album = "Take Me Hand", DurationSeconds = 180.031, SyncedLyrics = text },
+                new LyricSearchResult { Player = MusicPlayer.LrcLib, Id = "8", Title = "Take Me Hand",
+                    Artist = "DAISHI DANCE、Cécile Corbel", Album = "Take Me Hand", DurationSeconds = 181, SyncedLyrics = text } };
+            song.Title = "Take Me Hand";
+            song.Artist = "Cécile Corbel、DAISHI DANCE";
+            song.Album = "Cherish";
+            Check(LyricRepository.CorroboratedKuGouTiming(song, artistDrift) != null,
+                "artist accents and ordering do not hide a corroborated recording");
+        }
+
+        private static async Task KuGouDisplayNameChecks(string root)
+        {
+            var track = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "Night Sky（夜空）",
+                Artist = "弦乐团、Mira", Album = "Night Sky", DurationSeconds = 210 };
+            var candidate = new LyricSearchResult { Player = MusicPlayer.NetEase, Title = "Night Sky",
+                Artist = "MIRA / 弦乐团", Album = "Night Sky", DurationSeconds = 210.055 };
+            Check(LyricRepository.MatchesKuGouDisplayRecording(track, candidate), "translated song title with all credited artists");
+            candidate.Title = "Night Sky 夜空";
+            Check(LyricRepository.MatchesKuGouDisplayRecording(track, candidate), "same bilingual title without brackets");
+            foreach (string wrong in new[] { "Night Sky (Instrumental)", "Night Sky (Remix)", "Night Sky 晴空", "Night" })
+            {
+                candidate.Title = wrong;
+                Check(!LyricRepository.MatchesKuGouDisplayRecording(track, candidate), "wrong bilingual recording: " + wrong);
+            }
+            candidate.Title = "Night Sky";
+            foreach (string wrong in new[] { "Night Sky (现场版)", "Night Sky (伴奏)", "Night Sky (Live) (夜空)", "Night Sky (夜空) (Remix)" })
+            {
+                var other = track.Copy(); other.Title = wrong;
+                Check(!LyricRepository.MatchesKuGouDisplayRecording(other, candidate), "keep recording qualifiers: " + wrong);
+            }
+            var partial = track.Copy(); partial.Artist = "Mira";
+            Check(!LyricRepository.MatchesKuGouDisplayRecording(partial, candidate), "all singers required");
+            partial = track.Copy(); partial.Album = "Other";
+            Check(!LyricRepository.MatchesKuGouDisplayRecording(partial, candidate), "album required");
+            partial = track.Copy(); partial.DurationSeconds = 208;
+            Check(!LyricRepository.MatchesKuGouDisplayRecording(partial, candidate), "recording length required");
+            var artists = new[] { new { name = "Mira" }, new { name = "弦乐团" } };
+            Func<int, string, object> row = (id, name) => new { id, name, duration = 210055, artists, album = new { name = track.Album } };
+            string directory = Path.Combine(root, "display-name");
+            foreach (bool ambiguous in new[] { true, false })
+            {
+                var fixture = new InternationalFixture { TimedText = "[00:04]Moonlight\n[00:12]Night sky", Translation = "[00:04]月光\n[00:12]夜空",
+                    NetEaseQuery = candidate.Title, SearchResults = query => new object[0],
+                    NetEaseSongs = new[] { row(18, candidate.Title), row(19, ambiguous ? candidate.Title : "Night Sky (Instrumental)") } };
+                using (var repo = new LyricRepository(directory, fixture))
+                {
+                    var doc = await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false);
+                    if (ambiguous) Check(doc == null && repo.FindCached(track) == null, "ambiguous aliases cannot bind by rank");
+                    else Check(doc != null && doc.HasTranslation && doc.MatchedDurationSeconds == 210.055,
+                        "retry original title and select the sole matching vocal recording");
+                }
+            }
+            using (var repo = new LyricRepository(directory, new InternationalFixture()))
+            {
+                var cached = repo.FindCached(track);
+                Check(cached != null && cached.HasTranslation && cached.Lines[1].Seconds == 12, "translated name binding survives restart");
+            }
         }
 
         private static async Task KuGouTranslationChecks(string root)

@@ -24,6 +24,7 @@ namespace MusicBar
         private bool minimized;
         internal double Fraction = -1;
         internal int Duration, Preview;
+        internal string ConfirmedArtist;
         internal DesktopFavoriteState Favorite;
 
         internal static bool TryFraction(string text, out double fraction)
@@ -138,6 +139,56 @@ namespace MusicBar
             catch (System.ComponentModel.Win32Exception) { return null; }
         }
 
+        // Read-only recovery while the caption is still showing the previous track.
+        // Seek and favorite actions continue to require the strict Read path.
+        internal static KuGouTransport ReadCurrentBar(MusicSnapshot song)
+        {
+            if (song.Player != MusicPlayer.KuGou || !song.HasTrack || string.IsNullOrWhiteSpace(song.Artist)) return null;
+            Process[] players = null;
+            try
+            {
+                players = Process.GetProcessesByName("KuGou");
+                IntPtr main = IntPtr.Zero;
+                string captionArtist = "";
+                foreach (var player in players)
+                {
+                    var handle = player.MainWindowHandle;
+                    if (handle == IntPtr.Zero) continue;
+                    if (main != IntPtr.Zero) return null;
+                    var name = new StringBuilder(64);
+                    int owner;
+                    if (GetWindowThreadProcessId(handle, out owner) == 0 || owner != player.Id ||
+                        GetClassName(handle, name, name.Capacity) == 0 || name.ToString() != "kugou_ui") return null;
+                    main = handle;
+                    captionArtist = KuGouProgress.CaptionArtist(song, player.MainWindowTitle, false);
+                }
+                if (main == IntPtr.Zero) return null;
+                var root = Client(main);
+                if (root == null) return null;
+                var bar = new KuGouTransport { window = main, client = Bounds(root) };
+                if (captionArtist.Length > 0 && captionArtist != song.Artist)
+                {
+                    // Expanded mode has no title link. The complete caption, slider
+                    // and clock must all agree, just as in the normal read path.
+                    var expanded = song.Copy();
+                    expanded.Artist = captionArtist;
+                    if (!bar.ReadBar(root, expanded)) return null;
+                    bar.ConfirmedArtist = captionArtist;
+                }
+                else if (!bar.ReadBar(root, song, true) || string.IsNullOrEmpty(bar.ConfirmedArtist)) return null;
+                if (bar.Duration == 0) bar.Duration = ReadQueue(root, song.Title);
+                return bar;
+            }
+            catch (COMException) { return null; }
+            catch (InvalidComObjectException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (InvalidCastException) { return null; }
+            catch (InvalidOperationException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (System.ComponentModel.Win32Exception) { return null; }
+            finally { if (players != null) foreach (var player in players) player.Dispose(); }
+        }
+
         // An accessibility object can lose its properties as a panel closes.
         // Skip missing properties instead of treating them as enabled controls.
         private static int State(IAccessible node)
@@ -151,12 +202,19 @@ namespace MusicBar
         }
 
         internal static bool BarMatches(MusicSnapshot song, string label)
+        { return BarArtist(song, label, false).Length > 0; }
+
+        internal static string BarArtist(MusicSnapshot song, string label, bool allowExpansion)
         {
             string prefix = BodianReader.MetadataKey(song.Title) + " - ";
             string full = BodianReader.MetadataKey(label);
-            return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(BodianReader.ArtistKey(full.Substring(prefix.Length)), BodianReader.ArtistKey(song.Artist),
-                    StringComparison.OrdinalIgnoreCase);
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return "";
+            string artist = KuGouProgress.SessionArtist(full.Substring(prefix.Length));
+            string actual = BodianReader.ArtistKey(artist), known = BodianReader.ArtistKey(song.Artist);
+            if (known.Length == 0 || actual.Length == 0) return "";
+            if (string.Equals(actual, known, StringComparison.OrdinalIgnoreCase)) return song.Artist;
+            return allowExpansion && !known.Contains("/") && !artist.Contains(" - ") &&
+                actual.StartsWith(known + "/", StringComparison.OrdinalIgnoreCase) ? artist : "";
         }
 
         internal static bool ClockMatchesSlider(int elapsed, int duration, double fraction)
@@ -176,7 +234,7 @@ namespace MusicBar
 
         // Only the bottom transport panel may contain an actionable control.
         // Ignore song-list hearts, the volume slider, and hidden alternate skins.
-        private bool ReadBar(IAccessible root, MusicSnapshot song)
+        private bool ReadBar(IAccessible root, MusicSnapshot song, bool recoverCredits = false)
         {
             if (client.Width < 400 || client.Height < 160) return false;
             var pending = new Queue<IAccessible>();
@@ -210,7 +268,13 @@ namespace MusicBar
                 if (role == Link)
                 {
                     linkSeen = true;
-                    if (BarMatches(song, name)) identity = true;
+                    string artist = BarArtist(song, name, recoverCredits);
+                    if (artist.Length > 0)
+                    {
+                        if (ConfirmedArtist != null && ConfirmedArtist != artist) return false;
+                        ConfirmedArtist = artist;
+                        identity = true;
+                    }
                 }
                 else if (role == Text)
                 {
@@ -254,6 +318,7 @@ namespace MusicBar
                 }
             }
             if (!previous || !next) return false;
+            if (recoverCredits && !identity) return false;
             if (linkSeen) return identity && (heart != null || !rail.IsEmpty);
             // The expanded player omits the title link entirely. Recheck the full
             // rotating caption after reading its clock. Never override a wrong link
