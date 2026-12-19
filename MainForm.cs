@@ -19,7 +19,7 @@ namespace MusicBar
         private readonly DesktopLyricCard desktopCard;
         private DesktopLyricCard taskbarPopup;
         private readonly NotifyIcon tray;
-        private readonly Panel content = new Panel { BackColor = Color.Transparent };
+        private readonly Panel content = new BufferedPanel { BackColor = Color.Transparent };
         private enum SettingsPage { Player, Library, Appearance, Placement, General, Updates, About }
         private readonly List<Panel> pages = new List<Panel>();
         private readonly List<Action> pageWidthRefreshers = new List<Action>();
@@ -65,8 +65,9 @@ namespace MusicBar
         private Action refreshShellAppearance;
         private Action refreshTrackArtwork;
         private GlassBackdrop shellBackdrop;
-        private readonly System.Windows.Forms.Timer resizeLayoutTimer = new System.Windows.Forms.Timer { Interval = 16 };
-        private bool resizingClient, resizeLayoutPending;
+        private Button quit;
+        private bool resizingClient;
+        private ResizePreview resizePreview;
 
         private bool pendingTrayStartup;
         private readonly AppUpdateService updateService;
@@ -130,17 +131,6 @@ namespace MusicBar
             MinimumSize = new Size(1050, 780);
             StartPosition = FormStartPosition.CenterScreen;
             BuildInterface();
-            resizeLayoutTimer.Tick += delegate
-            {
-                if (!resizingClient)
-                {
-                    resizeLayoutTimer.Stop();
-                    return;
-                }
-                if (!resizeLayoutPending) return;
-                resizeLayoutPending = false;
-                RefreshPageWidths();
-            };
             Theme.BindWindow(this, delegate { refreshShellAppearance(); refreshTrackArtwork(); SyncPaletteControls(); });
             var menu = Theme.Menu();
             menu.Items.Add("打开插件和歌词设置", null, delegate { RestoreWindow(); });
@@ -194,7 +184,11 @@ namespace MusicBar
                     if (!exiting && Visible && WindowState == FormWindowState.Minimized) HideSettingsWindow();
                 });
             };
-            VisibleChanged += delegate { if (Visible) ControllerChanged(this, EventArgs.Empty); };
+            VisibleChanged += delegate
+            {
+                if (Visible) ControllerChanged(this, EventArgs.Empty);
+                else FinishResize();
+            };
             Shown += delegate
             {
                 UpdateHotkey();
@@ -228,25 +222,71 @@ namespace MusicBar
         protected override void OnResizeBegin(EventArgs e)
         {
             resizingClient = true;
-            resizeLayoutPending = true;
-            if (shellBackdrop != null) shellBackdrop.BeginResize();
-            resizeLayoutTimer.Start();
             base.OnResizeBegin(e);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowPosition
+        {
+            public IntPtr Window, InsertAfter;
+            public int X, Y, Width, Height, Flags;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int windowPosChanging = 0x0046, noSize = 1, cancelMode = 0x001F, dpiChanged = 0x02E0;
+            if (resizingClient && (m.Msg == cancelMode || m.Msg == dpiChanged)) FinishResize();
+            // Moving the window also raises ResizeBegin. Only capture on the first
+            // actual size change, while the entire old client area is still available.
+            if (m.Msg == windowPosChanging && resizingClient && resizePreview == null && Visible &&
+                WindowState == FormWindowState.Normal && m.LParam != IntPtr.Zero)
+            {
+                var next = (WindowPosition)Marshal.PtrToStructure(m.LParam, typeof(WindowPosition));
+                if ((next.Flags & noSize) == 0 && (next.Width != Width || next.Height != Height))
+                {
+                    Panel activePage = pages.Find(delegate(Panel page) { return page.Visible; });
+                    resizePreview = ResizePreview.Capture(shellBackdrop, activePage, versionButton, authorWatermark, quit);
+                    if (resizePreview == null) resizingClient = false; // Use normal layout if capture is unavailable.
+                    else
+                    {
+                        SuspendLayout();
+                        ResizePreview.SetDrawing(shellBackdrop, false);
+                    }
+                }
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (resizePreview != null) resizePreview.Draw(e.Graphics, ClientSize);
+            else base.OnPaintBackground(e);
         }
 
         protected override void OnResizeEnd(EventArgs e)
         {
+            FinishResize();
             base.OnResizeEnd(e);
-            resizingClient = false;
-            resizeLayoutTimer.Stop();
-            RefreshPageWidths();
-            if (shellBackdrop != null) shellBackdrop.EndResize();
         }
 
-        private void RefreshPageWidths()
+        private void FinishResize()
         {
-            int index = pages.FindIndex(delegate(Panel page) { return page.Visible; });
-            if (index >= 0 && index < pageWidthRefreshers.Count) pageWidthRefreshers[index]();
+            resizingClient = false;
+            if (resizePreview == null) return;
+            resizePreview.Dispose();
+            resizePreview = null;
+            try { ResumeLayout(true); }
+            finally
+            {
+                ResizePreview.SetDrawing(shellBackdrop, true);
+                Invalidate(true);
+            }
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (!Disposing) FinishResize();
+            base.OnHandleDestroyed(e);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -291,7 +331,7 @@ namespace MusicBar
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(24, 0, 8, 6) };
+            var header = new BufferedTable { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(24, 0, 8, 6) };
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106));
@@ -305,12 +345,12 @@ namespace MusicBar
             shell.Controls.Add(header, 1, 0);
 
             var railGlass = new BorderPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2) };
-            var rail = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent, RowCount = 3, ColumnCount = 1, Margin = Padding.Empty };
+            var rail = new BufferedTable { Dock = DockStyle.Fill, BackColor = Color.Transparent, RowCount = 3, ColumnCount = 1, Margin = Padding.Empty };
             rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             rail.RowStyles.Add(new RowStyle(SizeType.Absolute, 87));
             rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             rail.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
-            var brand = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.Transparent };
+            var brand = new BufferedPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.Transparent };
             var logo = new TrackArtwork(18); logo.SetBounds(15, 17, 42, 42);
             var title = Theme.Label("MusicBar", 16, Theme.Text);
             var glassTitleFont = new Font("Segoe UI", 16, FontStyle.Bold);
@@ -318,7 +358,7 @@ namespace MusicBar
             title.Disposed += delegate { glassTitleFont.Dispose(); classicTitleFont.Dispose(); };
             var subtitle = Theme.Label("任务栏歌词", 8, Theme.Muted); subtitle.SetBounds(66, 42, 106, 20);
             brand.Controls.Add(logo); brand.Controls.Add(title); brand.Controls.Add(subtitle); rail.Controls.Add(brand, 0, 0);
-            var sidebar = new FlowLayoutPanel { AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(11, 2, 10, 0), Margin = Padding.Empty };
+            var sidebar = new BufferedFlow { AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(11, 2, 10, 0), Margin = Padding.Empty };
             string[] names = { "播放概览", "歌词管理", "歌词外观", "位置与行为", "常规设置", "软件更新", "关于" };
             // Segoe MDL2 Assets ships with the minimum supported Windows release.
             string[] symbols = { "\uE8D6", "\uE8A5", "\uE790", "\uE8F0", "\uE713", "\uE896", "\uE946" };
@@ -340,11 +380,11 @@ namespace MusicBar
                 button.Click += delegate { SelectPage(index); }; sidebar.Controls.Add(button); navigation.Add(button);
             }
             rail.Controls.Add(sidebar, 0, 1);
-            var quit = Theme.Button("退出 MusicBar", false); quit.Dock = DockStyle.Fill; quit.Margin = new Padding(16, 10, 16, 18); quit.Click += delegate { ExitApplication(); }; rail.Controls.Add(quit, 0, 2);
+            quit = Theme.Button("退出 MusicBar", false); quit.Dock = DockStyle.Fill; quit.Margin = new Padding(16, 10, 16, 18); quit.Click += delegate { ExitApplication(); }; rail.Controls.Add(quit, 0, 2);
             railGlass.NavigationPane = true;
             railGlass.Controls.Add(rail); shell.Controls.Add(railGlass, 0, 0); shell.SetRowSpan(railGlass, 3);
             content.Dock = DockStyle.Fill; content.Margin = new Padding(24, 0, 0, 0); shell.Controls.Add(content, 1, 1);
-            var footer = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
+            var footer = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
             footerStatus = Theme.Label("设置自动保存", 8, Theme.Muted); footerStatus.Dock = DockStyle.Fill; footerStatus.Padding = new Padding(24, 0, 20, 0); footerStatus.AutoEllipsis = true;
             authorWatermark = new LinkLabel { Text = "免费开源  ·  作者 xudd2025-collab", Width = 286, Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleCenter,
                 LinkColor = Theme.Muted, ActiveLinkColor = Theme.Accent, VisitedLinkColor = Theme.Muted, Font = Theme.Font(8, FontStyle.Regular),
@@ -379,27 +419,30 @@ namespace MusicBar
         }
         private FlowLayoutPanel Page(string title, string subtitle)
         {
-            var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Color.Transparent };
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Color.Transparent, Padding = new Padding(0, 10, 0, 16) };
+            var host = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, BackColor = Color.Transparent };
+            var flow = new BufferedFlow { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Color.Transparent, Padding = new Padding(0, 10, 0, 16) };
             host.Controls.Add(flow);
             Action refreshWidths = delegate
             {
                 int width = Math.Max(400, host.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-                flow.MinimumSize = new Size(width, 0); flow.MaximumSize = new Size(width, 0); flow.Width = width;
-                foreach (Control child in flow.Controls)
+                if (flow.MinimumSize.Width == width && flow.Width == width) return;
+                host.SuspendLayout();
+                flow.SuspendLayout();
+                try
                 {
-                    int childWidth = Math.Max(360, width - child.Margin.Horizontal);
-                    if (child.AutoSize) child.MinimumSize = new Size(childWidth, 0);
-                    child.Width = childWidth;
+                    flow.MinimumSize = new Size(width, 0); flow.MaximumSize = new Size(width, 0); flow.Width = width;
+                    foreach (Control child in flow.Controls)
+                    {
+                        int childWidth = Math.Max(360, width - child.Margin.Horizontal);
+                        if (child.AutoSize) child.MinimumSize = new Size(childWidth, 0);
+                        child.Width = childWidth;
+                    }
                 }
+                finally { flow.ResumeLayout(true); host.ResumeLayout(true); }
             };
             pageWidthRefreshers.Add(refreshWidths);
-            host.SizeChanged += delegate
-            {
-                if (resizingClient) resizeLayoutPending = true;
-                else refreshWidths();
-            };
-            var heading = new Panel { Height = 76, Width = 800, Margin = new Padding(0) };
+            host.SizeChanged += delegate { refreshWidths(); };
+            var heading = new BufferedPanel { Height = 76, Width = 800, Margin = new Padding(0) };
             var name = Theme.Label(title, 26, Theme.Text); name.Font = Theme.Font(26, FontStyle.Bold); name.SetBounds(0, 0, 800, 46); name.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             var description = Theme.Label(subtitle, 9, Theme.Muted); description.SetBounds(2, 47, 798, 24); description.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             heading.Controls.Add(name); heading.Controls.Add(description); flow.Controls.Add(heading);
@@ -415,7 +458,7 @@ namespace MusicBar
                 ((RoundedButton)navigation[i]).Selected = i == index; navigation[i].Invalidate();
             }
             pages[index].BringToFront();
-            if (!resizingClient && index < pageWidthRefreshers.Count) pageWidthRefreshers[index]();
+            if (index < pageWidthRefreshers.Count) pageWidthRefreshers[index]();
             if (target == SettingsPage.Appearance) UpdatePreview();
             if (target == SettingsPage.Library) RefreshLyricCacheInfo();
             if (target == SettingsPage.Updates && controller.Settings.AutoCheckUpdates && !updateBusy && DateTime.UtcNow - lastUpdateCheck > TimeSpan.FromMinutes(1))
@@ -447,7 +490,7 @@ namespace MusicBar
             var rule = new Panel { BackColor = Theme.Border }; rule.SetBounds(190, 110, 538, 1); rule.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(rule);
             liveLine = Theme.Label("", 11, Theme.Accent); liveLine.AutoEllipsis = true; liveLine.SetBounds(190, 116, 538, 27); liveLine.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveLine);
             liveTranslation = Theme.Label("", 9, Theme.Muted); liveTranslation.AutoEllipsis = true; liveTranslation.SetBounds(190, 144, 538, 25); liveTranslation.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveTranslation); page.Controls.Add(now);
-            var playersRow = new TableLayoutPanel { Height = 164, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 16) };
+            var playersRow = new BufferedTable { Height = 164, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 16) };
             for (int i = 0; i < playersRow.ColumnCount; i++) playersRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
             playersRow.Controls.Add(PluginCard(MusicPlayer.QQMusic, out qqSwitch, out qqStatus), 0, 0);
             playersRow.Controls.Add(PluginCard(MusicPlayer.NetEase, out neteaseSwitch, out neteaseStatus), 1, 0);
@@ -468,13 +511,13 @@ namespace MusicBar
             neteaseSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.NetEaseEnabled = neteaseSwitch.Checked; Apply(false); } };
             bodianSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.BodianEnabled = bodianSwitch.Checked; Apply(false); } };
             kuGouSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.KuGouEnabled = kuGouSwitch.Checked; Apply(false); } };
-            var bar = new FlowLayoutPanel { Height = 45, WrapContents = false, Margin = new Padding(0, 0, 0, 12) };
+            var bar = new BufferedFlow { Height = 45, WrapContents = false, Margin = new Padding(0, 0, 0, 12) };
             previewButton = Theme.Button("预览效果", false); previewButton.Width = 138; previewButton.Click += delegate { positionPreview = false; controller.Settings.PreviewEnabled = !controller.Settings.PreviewEnabled; Apply(false); };
             var settings = Theme.Button("歌词外观", true); settings.Width = 138; settings.Click += delegate { SelectPage(SettingsPage.Appearance); };
             var refresh = Theme.Button("重新获取歌词", false); refresh.Width = 138; refresh.Click += delegate { controller.Reload(); };
             dragButton = Theme.Button("解锁并拖动歌词", false); dragButton.Width = 148; dragButton.Click += delegate { TogglePositionLock(); };
             bar.Controls.Add(settings); bar.Controls.Add(previewButton); bar.Controls.Add(refresh); bar.Controls.Add(dragButton); page.Controls.Add(bar);
-            var positionBar = new FlowLayoutPanel { Height = 36, WrapContents = false, Margin = new Padding(0, 0, 0, 4) };
+            var positionBar = new BufferedFlow { Height = 36, WrapContents = false, Margin = new Padding(0, 0, 0, 4) };
             var left = Theme.Button("← 左移", false); left.Width = 90; left.Height = 34; left.Click += delegate { MoveHorizontally(-20); };
             var right = Theme.Button("右移 →", false); right.Width = 90; right.Height = 34; right.Click += delegate { MoveHorizontally(20); };
             var moveHint = Theme.Label("左右按钮可直接调整；解锁后也可按住歌词拖动。", 9, Theme.Muted); moveHint.Width = 450; moveHint.Height = 34;
@@ -525,6 +568,7 @@ namespace MusicBar
             var previewTitle = Theme.Label("外观预览 · 演唱进度示例", 9, Theme.Muted); previewTitle.SetBounds(18, 10, 360, 28); previewCard.Controls.Add(previewTitle);
             var palette = Theme.Button("恢复经典配色", false); palette.SetBounds(570, 8, 154, 32); palette.Anchor = AnchorStyles.Top | AnchorStyles.Right; previewCard.Controls.Add(palette);
             previewImage = new PictureBox { BackColor = Theme.PreviewSurface, SizeMode = PictureBoxSizeMode.CenterImage }; previewImage.SetBounds(16, 43, 716, 66); previewImage.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; previewCard.Controls.Add(previewImage); page.Controls.Add(previewCard);
+            previewImage.SizeChanged += delegate { if (previewImage.Visible) UpdatePreview(); };
             page.Controls.Add(BuildPaletteLibrary());
             var display = SettingsGrid("显示样式");
             var style = Theme.Combo(); style.AccessibleName = "字体风格"; style.Items.AddRange(new object[] { "清晰雅黑 · 加粗", "轻盈等线 · 常规", "自定义字体" });
@@ -1886,7 +1930,8 @@ namespace MusicBar
             {
                 NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged;
                 updateTimer.Stop(); updateTimer.Dispose(); updateLifetime.Cancel(); updateService.Dispose();
-                resizeLayoutTimer.Stop(); resizeLayoutTimer.Dispose();
+                if (resizePreview != null) resizePreview.Dispose();
+                resizePreview = null;
                 controller.Changed -= ControllerChanged;
                 controller.PlaybackFrame -= PlaybackFrameChanged;
                 if (desktopAppearanceTimer.Enabled) SaveDesktopAppearance();

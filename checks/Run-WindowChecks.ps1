@@ -35,39 +35,56 @@ try {
     $form.Show(); [Windows.Forms.Application]::DoEvents()
     if ($form.Visible) { throw 'Autostart did not hide the settings window.' }
     $type = $form.GetType(); $tray = $type.GetField('tray',$flags).GetValue($form)
-    $resizeTimer = $type.GetField('resizeLayoutTimer',$flags).GetValue($form)
     $resizeBegin = $type.GetMethod('OnResizeBegin',$flags)
     $resizeEnd = $type.GetMethod('OnResizeEnd',$flags)
-    if ($resizeTimer.Interval -gt 16) { throw 'Main-window layout updates exceed a 60 Hz interval.' }
+    $previewField = $type.GetField('resizePreview',$flags)
+    $shell = $type.GetField('shellBackdrop',$flags).GetValue($form)
+    $pagesForResize = $type.GetField('pages',$flags).GetValue($form)
     $originalClientSize = $form.ClientSize
     $form.RestoreWindow(); [Windows.Forms.Application]::DoEvents()
     if (!$form.Visible) { throw 'Could not show the isolated form for resize checks.' }
+
+    # Moving the title bar also enters the Windows sizing loop.
     $resizeBegin.Invoke($form, @([EventArgs]::Empty))
-    $form.ClientSize = [Drawing.Size]::new($originalClientSize.Width + 48,$originalClientSize.Height + 20)
-    [Windows.Forms.Application]::DoEvents()
-    if (!$resizeTimer.Enabled -or !$type.GetField('resizingClient',$flags).GetValue($form)) {
-        throw 'Main-window resize did not start its frame-limited layout updates.'
-    }
-    $resizeDeadline = [Diagnostics.Stopwatch]::StartNew()
-    while ($resizeDeadline.ElapsedMilliseconds -lt 60) {
-        [Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 2
-    }
-    $pagesForResize = $type.GetField('pages',$flags).GetValue($form)
-    $activeIndex = -1
-    for ($pageIndex = 0; $pageIndex -lt $pagesForResize.Count; $pageIndex++) {
-        if ($pagesForResize[$pageIndex].Visible) { $activeIndex = $pageIndex; break }
-    }
-    if ($activeIndex -lt 0 -or $type.GetField('resizeLayoutPending',$flags).GetValue($form)) {
-        throw 'Main-window resize did not settle its active page layout.'
+    $form.Left += 1
+    if ($previewField.GetValue($form)) { throw 'Moving the window paused the settings UI.' }
+    $form.Left -= 1
+    $resizeEnd.Invoke($form, @([EventArgs]::Empty))
+
+    $shellSize = $shell.Size
+    $overview = $pagesForResize[0]
+    $flow = $overview.Controls[0]
+    $flowSize = $flow.Size
+    $resizeBegin.Invoke($form, @([EventArgs]::Empty))
+    foreach ($step in @(1,16,48,80,50,1,-10,26,48)) {
+        $form.ClientSize = [Drawing.Size]::new($originalClientSize.Width + $step,$originalClientSize.Height + $step)
+        $form.Update(); [Windows.Forms.Application]::DoEvents()
+        if (!$previewField.GetValue($form) -or $shell.Size -ne $shellSize -or $flow.Size -ne $flowSize) {
+            throw 'Dragging the border caused repeated layout of the real controls.'
+        }
     }
     $resizeEnd.Invoke($form, @([EventArgs]::Empty))
+    [Windows.Forms.Application]::DoEvents()
+    $expectedWidth = $overview.ClientSize.Width - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    if ($previewField.GetValue($form) -or $type.GetField('resizingClient',$flags).GetValue($form) -or
+        !$shell.Visible -or $shell.Size -ne $form.ClientSize -or $flow.Width -ne $expectedWidth -or
+        $flow.Controls[1].Width -ne $expectedWidth -or !$overview.Visible) {
+        throw 'Release did not restore the overview at its final width.'
+    }
     $form.ClientSize = $originalClientSize
     [Windows.Forms.Application]::DoEvents()
-    if ($resizeTimer.Enabled -or $type.GetField('resizingClient',$flags).GetValue($form)) {
-        throw 'Main-window resize state did not finish cleanly.'
-    }
-    $type.GetMethod('HideSettingsWindow',$flags).Invoke($form,@())
+    if ($shell.Size -ne $shellSize -or $flow.Size -ne $flowSize) { throw 'Programmatic resize left stale dimensions.' }
+    $form.WindowState = 'Maximized'; [Windows.Forms.Application]::DoEvents()
+    if ($previewField.GetValue($form) -or $shell.Size -ne $form.ClientSize) { throw 'Maximize left a stale resize preview.' }
+    $form.WindowState = 'Normal'; [Windows.Forms.Application]::DoEvents()
+    if ($shell.Size -ne $shellSize) { throw 'Restore after maximize did not restore the shell.' }
+    $resizeBegin.Invoke($form, @([EventArgs]::Empty))
+    $form.Width += 36
+    $form.Hide()
+    $resizeEnd.Invoke($form, @([EventArgs]::Empty))
+    if ($previewField.GetValue($form) -or $shell.Width -ne $form.ClientSize.Width) { throw 'Interrupted resize left the layout suspended.' }
+    $form.ClientSize = $originalClientSize
+    'Resize checks passed: move, live preview, reversal, release, programmatic sizing, maximize, restore and hide during drag.'
     # Same handler as WM_HOTKEY, no need to register F1 system-wide in this check.
     [void]$type.GetMethod('ToggleWindow',$flags).Invoke($form, @())
     [Windows.Forms.Application]::DoEvents()
@@ -111,6 +128,22 @@ try {
             }
         }
         if ($i -eq 2) {
+            $appearance = $pages[$i]
+            $appearance.AutoScrollPosition = [Drawing.Point]::new(0,75)
+            [Windows.Forms.Application]::DoEvents()
+            $scrollY = $appearance.AutoScrollPosition.Y
+            $resizeBegin.Invoke($form, @([EventArgs]::Empty))
+            $form.Width += 55
+            $form.Update(); [Windows.Forms.Application]::DoEvents()
+            $resizeEnd.Invoke($form, @([EventArgs]::Empty))
+            [Windows.Forms.Application]::DoEvents()
+            $sample = $type.GetField('previewImage',$flags).GetValue($form)
+            if ($appearance.AutoScrollPosition.Y -ne $scrollY -or $sample.Image.Width -ne ($sample.ClientSize.Width - 24)) {
+                throw 'Resizing the appearance page lost its scroll position or left the lyric preview at its old width.'
+            }
+            $appearance.AutoScrollPosition = [Drawing.Point]::Empty
+            $form.ClientSize = $originalClientSize
+            [Windows.Forms.Application]::DoEvents()
             $colors = $type.GetField('paletteButtons',$flags).GetValue($form)
             if ($colors.Count -ne 32 -or $colors[8].Visible) { throw 'Compact palette layout failed.' }
             $more = $colors[0].Parent.Parent.Controls | Where-Object AccessibleName -eq '展开或收起配色库'
@@ -162,11 +195,15 @@ try {
         $_.Controls | Where-Object AccessibleName -like '本次版本更新*'
     }
     $releaseNotes = $releaseCard.Controls | Where-Object AccessibleName -like '本次版本更新*'
-    if ($kernelVersion -eq '1.0.35.12' -and
-        ($releaseNotes.Text.IndexOf('内核版本 1.0.35.11') -lt 0 -or
-         $releaseNotes.Text.IndexOf('内核版本 1.0.35.12') -le $releaseNotes.Text.IndexOf('新增功能') -or
-         $releaseNotes.Text.IndexOf('内核版本 1.0.35.12') -ge $releaseNotes.Text.IndexOf('安装方式'))) {
-        throw 'The previous kernel notes must remain above the new entry and installation instructions.'
+    if ($kernelVersion -like '1.0.35.*' -and ([version]$kernelVersion).Revision -ge 12) {
+        $lastIndex = -1
+        foreach ($heading in @('内核版本 1.0.35.11','新增功能','内核版本 1.0.35.12',"内核版本 $kernelVersion",'安装方式') | Select-Object -Unique) {
+            $index = $releaseNotes.Text.IndexOf($heading)
+            if ($index -le $lastIndex) {
+                throw "Missing or misplaced release note heading: $heading"
+            }
+            $lastIndex = $index
+        }
     }
     if (-not $releaseNotes -or -not $releaseNotes.Visible -or -not $releaseNotes.ReadOnly -or
         $releaseNotes.ScrollBars -ne 'Vertical' -or $releaseNotes.Text.Contains('###') -or

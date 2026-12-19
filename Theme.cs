@@ -350,21 +350,23 @@ namespace MusicBar
             }
         }
     }
+    internal sealed class BufferedTable : TableLayoutPanel
+    {
+        public BufferedTable() { DoubleBuffered = true; }
+    }
+    internal sealed class BufferedFlow : FlowLayoutPanel
+    {
+        public BufferedFlow() { DoubleBuffered = true; }
+    }
+    internal sealed class BufferedPanel : Panel
+    {
+        public BufferedPanel() { DoubleBuffered = true; }
+    }
     internal sealed class GlassBackdrop : TableLayoutPanel
     {
-        private Bitmap backdrop;
+        private Bitmap backdrop, glow;
         private bool paintedDaylight;
-        private bool resizing;
-
         public GlassBackdrop() { DoubleBuffered = true; SetStyle(ControlStyles.ResizeRedraw, true); }
-
-        internal void BeginResize() { resizing = true; }
-
-        internal void EndResize()
-        {
-            resizing = false;
-            Invalidate(true);
-        }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
@@ -374,34 +376,44 @@ namespace MusicBar
                 e.Graphics.Clear(Theme.Background);
                 return;
             }
-            if (resizing && backdrop != null)
-            {
-                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
-                e.Graphics.DrawImage(backdrop, ClientRectangle);
-                return;
-            }
             if (backdrop == null || backdrop.Size != ClientSize || paintedDaylight != Theme.IsDaylight)
             {
+                // All glow positions are normalized. Reuse the same gradient when
+                // the form changes size, then copy only the clip for each child.
+                if (glow == null || paintedDaylight != Theme.IsDaylight)
+                {
+                    if (glow != null) glow.Dispose();
+                    glow = new Bitmap(768, 512, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                    paintedDaylight = Theme.IsDaylight;
+                    using (var graphics = Graphics.FromImage(glow))
+                    {
+                        graphics.Clear(Theme.Background);
+                        PaintGlow(graphics, .25f, .08f, 1.18f, paintedDaylight ? Color.FromArgb(202, 224, 255) : Color.FromArgb(44, 58, 112));
+                        PaintGlow(graphics, .88f, .18f, 1.25f, paintedDaylight ? Color.FromArgb(229, 216, 251) : Color.FromArgb(65, 48, 105));
+                        PaintGlow(graphics, .72f, 1f, 1.1f, paintedDaylight ? Color.FromArgb(206, 234, 250) : Color.FromArgb(23, 59, 87));
+                    }
+                }
                 if (backdrop != null) backdrop.Dispose();
-                backdrop = new Bitmap(Width, Height);
-                paintedDaylight = Theme.IsDaylight;
+                backdrop = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                 using (var graphics = Graphics.FromImage(backdrop))
                 {
-                    graphics.Clear(Theme.Background);
-                    PaintGlow(graphics, .25f, .08f, 1.18f, paintedDaylight ? Color.FromArgb(202, 224, 255) : Color.FromArgb(44, 58, 112));
-                    PaintGlow(graphics, .88f, .18f, 1.25f, paintedDaylight ? Color.FromArgb(229, 216, 251) : Color.FromArgb(65, 48, 105));
-                    PaintGlow(graphics, .72f, 1f, 1.1f, paintedDaylight ? Color.FromArgb(206, 234, 250) : Color.FromArgb(23, 59, 87));
+                    graphics.CompositingMode = CompositingMode.SourceCopy;
+                    graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.DrawImage(glow, ClientRectangle);
                 }
             }
-            e.Graphics.DrawImageUnscaled(backdrop, Point.Empty);
+            var clip = Rectangle.Intersect(e.ClipRectangle, new Rectangle(Point.Empty, backdrop.Size));
+            if (clip.Width > 0 && clip.Height > 0)
+                e.Graphics.DrawImage(backdrop, clip, clip, GraphicsUnit.Pixel);
         }
 
         private void PaintGlow(Graphics graphics, float x, float y, float size, Color color)
         {
-            float width = Width * size, height = Height * size;
+            float width = glow.Width * size, height = glow.Height * size;
             using (var shape = new GraphicsPath())
             {
-                shape.AddEllipse(Width * x - width / 2, Height * y - height / 2, width, height);
+                shape.AddEllipse(glow.Width * x - width / 2, glow.Height * y - height / 2, width, height);
                 using (var brush = new PathGradientBrush(shape))
                 {
                     brush.CenterColor = color;
@@ -414,6 +426,7 @@ namespace MusicBar
         protected override void Dispose(bool disposing)
         {
             if (disposing && backdrop != null) backdrop.Dispose();
+            if (disposing && glow != null) glow.Dispose();
             base.Dispose(disposing);
         }
     }

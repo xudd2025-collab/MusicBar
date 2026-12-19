@@ -43,6 +43,7 @@ foreach ($library in $webViewAssemblies) { $arguments += '/r:' + (Join-Path $web
 $sourceFiles = @('AppHotkey.cs','AppUpdateService.cs','AssemblyInfo.cs','AuthorProjectDialog.cs','ColorPaletteDialog.cs','DiagnosticsLog.cs','LyricPalettes.cs','LrcParser.cs','LyricController.cs','LyricOverlay.cs','LyricRepository.cs','QQWordLyricDecoder.cs','MainForm.cs','Models.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs','NetEaseLaunchIntegration.cs','Program.cs','SettingsStore.cs','StartupRegistration.cs','TaskbarGeometry.cs','Theme.cs')
 $sourcePaths = $sourceFiles | ForEach-Object { Join-Path $projectDirectory $_ }
 $sourcePaths += Join-Path $projectDirectory 'DesktopLyricCard.cs'
+$sourcePaths += Join-Path $projectDirectory 'ResizePreview.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopWallpaper.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopLyricMedia.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopSongFavorite.cs'
