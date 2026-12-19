@@ -937,7 +937,7 @@ namespace MusicBar
         {
             if (preview)
                 return _settings.ShowTranslation ? "译文预览 · 你的歌正在播放"
-                    : _settings.TwoLines ? "下一句歌词 · QQ 音乐 / 网易云音乐" : "";
+                    : _settings.TwoLines ? "下一句歌词 · 跟随播放进度" : "";
             if (_settings.ShowTranslation && !string.IsNullOrWhiteSpace(_translation)) return _translation;
             return _settings.TwoLines ? _next : "";
         }

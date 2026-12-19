@@ -8,7 +8,7 @@ namespace MusicBar
 {
     // Existing lyric providers and players share these serialized identities.
     // LrcLib identifies a lyric source only.
-    public enum MusicPlayer { None, QQMusic, NetEase, Bodian, LrcLib }
+    public enum MusicPlayer { None, QQMusic, NetEase, Bodian, LrcLib, KuGou }
     internal enum DesktopFavoriteState { Unavailable, Unknown, NotFavorited, Favorited }
 
     public sealed class MusicSnapshot
@@ -25,6 +25,19 @@ namespace MusicBar
         public double DurationSeconds;
         public bool IsPlaying;
         public bool HasTimeline;
+        public bool EstimatedPosition;
+        internal string KuGouSongHash = "";
+        internal string KuGouLeadArtist = "";
+        internal double KuGouFraction = -1;
+        internal int KuGouPreviewSeconds { get; set; }
+        internal DesktopFavoriteState KuGouFavorite { get; set; }
+        internal bool HasKuGouBar { get { return Player == MusicPlayer.KuGou && KuGouFraction >= 0 && KuGouFraction <= 1; } }
+        internal double LimitSeek(double fraction)
+        {
+            if (KuGouPreviewSeconds > 0 && DurationSeconds > KuGouPreviewSeconds)
+                return Math.Min(fraction, Math.Max(0, KuGouPreviewSeconds - 1) / DurationSeconds);
+            return fraction;
+        }
         public bool InterpolateTimeline = true;
         public double MaximumInterpolationSeconds = double.PositiveInfinity;
         public double PlaybackRate = 1;
@@ -57,7 +70,7 @@ namespace MusicBar
         }
         public static string PlayerName(MusicPlayer player)
         {
-            return player == MusicPlayer.QQMusic ? "QQ 音乐" : player == MusicPlayer.NetEase ? "网易云音乐" : player == MusicPlayer.Bodian ? "波点音乐" : player == MusicPlayer.LrcLib ? "LRCLIB" : "未连接";
+            return player == MusicPlayer.QQMusic ? "QQ 音乐" : player == MusicPlayer.NetEase ? "网易云音乐" : player == MusicPlayer.Bodian ? "波点音乐" : player == MusicPlayer.KuGou ? "酷狗音乐" : player == MusicPlayer.LrcLib ? "LRCLIB" : "未连接";
         }
     }
 
@@ -89,7 +102,11 @@ namespace MusicBar
         public string TranslationStatus = "";
         public string WordTiming = "", TranslationWordTiming = "";
         public bool WordTimingChecked;
+        internal double MatchedDurationSeconds { get; set; }
+        internal LyricSearchResult PendingKuGouMatch { get; set; }
+        internal int PendingMatchGeneration { get; set; }
         internal volatile LyricDocument CompletedDocument = null;
+        internal System.Threading.Tasks.Task TranslationCompletion { get; set; }
         public bool HasTimedLyrics { get { return Lines.Count > 0; } }
         public bool HasTranslation
         {
@@ -121,6 +138,8 @@ namespace MusicBar
         public string Artist = "";
         public string Album = "";
         internal string ArtworkUrl = "";
+        internal string SyncedLyrics = "";
+        internal bool SharedTiming { get; set; }
         public double DurationSeconds;
         public List<string> TitleAliases = new List<string>();
         public List<string> AlbumAliases = new List<string>();
@@ -207,6 +226,18 @@ namespace MusicBar
         [DataMember] public bool QQEnabled = true;
         [DataMember] public bool NetEaseEnabled = true;
         [DataMember] public bool BodianEnabled = true;
+        [DataMember] public bool KuGouEnabled = true;
+        internal bool PlayerEnabled(MusicPlayer player)
+        {
+            switch (player)
+            {
+                case MusicPlayer.QQMusic: return QQEnabled;
+                case MusicPlayer.NetEase: return NetEaseEnabled;
+                case MusicPlayer.Bodian: return BodianEnabled;
+                case MusicPlayer.KuGou: return KuGouEnabled;
+                default: return false;
+            }
+        }
         [DataMember] public bool OverlayEnabled = true;
         [DataMember] public bool DesktopCardEnabled;
         [DataMember] public bool DesktopCardAutoLock = true;
@@ -290,6 +321,7 @@ namespace MusicBar
         private void InitializeNewSettings(StreamingContext context)
         {
             BodianEnabled = true;
+            KuGouEnabled = true;
             InterfaceMode = "dark"; // Preserve the look of installations that predate this setting.
             InterfaceStyle = "glass";
             // Older portable settings must get the new display defaults as well.

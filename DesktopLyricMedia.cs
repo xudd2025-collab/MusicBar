@@ -22,6 +22,8 @@ namespace MusicBar
 
         internal Task<DesktopFavoriteState?> ReadDesktopFavoriteAsync(MusicSnapshot track)
         {
+            if (track.HasKuGouBar || track.KuGouFavorite != DesktopFavoriteState.Unavailable)
+                return Task.FromResult<DesktopFavoriteState?>(track.KuGouFavorite);
             return Task.Run(async delegate
             {
                 if (!desktopFavoriteAccess.Wait(0)) return (DesktopFavoriteState?)null;
@@ -43,6 +45,11 @@ namespace MusicBar
                 {
                     entered = await desktopFavoriteAccess.WaitAsync(700, _lifetime.Token).ConfigureAwait(false);
                     if (!entered) return DesktopFavoriteState.Unavailable;
+                    if (track.Player == MusicPlayer.KuGou)
+                    {
+                        if (await MatchDesktopSessionAsync(track).ConfigureAwait(false) == null) return DesktopFavoriteState.Unavailable;
+                        return KuGouTransport.SetFavorite(track, favorite, _lifetime.Token);
+                    }
                     if (track.Player == MusicPlayer.QQMusic)
                     {
                         if (!QQDesktopSeek.SetFavorite(track, favorite)) return QQDesktopSeek.ReadFavorite(track);
@@ -69,6 +76,11 @@ namespace MusicBar
 
         private async Task<DesktopFavoriteState> ReadFavoriteAsync(MusicSnapshot track)
         {
+            if (track.Player == MusicPlayer.KuGou)
+            {
+                var bar = KuGouTransport.Read(track, false);
+                return bar == null ? DesktopFavoriteState.Unavailable : bar.Favorite;
+            }
             if (track.Player == MusicPlayer.Bodian) return BodianReader.ReadFavorite(track);
             if (track.Player == MusicPlayer.NetEase)
             {
@@ -107,6 +119,12 @@ namespace MusicBar
                     if (match != null)
                     {
                         commands |= DesktopCommands(match.Session);
+                        if (track.Player == MusicPlayer.KuGou)
+                        {
+                            if (track.DurationSeconds <= 0 || track.EstimatedPosition && !track.HasKuGouBar)
+                                commands &= ~DesktopMediaCommand.Seek;
+                            else if (track.HasKuGouBar) commands |= DesktopMediaCommand.Seek;
+                        }
                         if (track.Player == MusicPlayer.QQMusic && (commands & DesktopMediaCommand.Seek) == 0 &&
                             QQDesktopSeek.CanSeek(track, ReadRawTimeline(match.Session).Position))
                             commands |= DesktopMediaCommand.Seek;
@@ -167,6 +185,8 @@ namespace MusicBar
                     var match = await MatchDesktopSessionAsync(track).ConfigureAwait(false);
                     if (match == null) return false;
                     var session = match.Session;
+                    if (track.Player == MusicPlayer.KuGou && command == DesktopMediaCommand.Seek && track.EstimatedPosition)
+                        return track.HasKuGouBar && KuGouTransport.Seek(track, fraction, _lifetime.Token);
                     if ((DesktopCommands(session) & command) == 0)
                     {
                         if (command != DesktopMediaCommand.Seek || track.Player != MusicPlayer.QQMusic) return false;
@@ -250,9 +270,13 @@ namespace MusicBar
         private static bool SameDesktopTrack(MusicSnapshot track, GlobalSystemMediaTransportControlsSessionMediaProperties properties, double duration)
         {
             if (!SameMetadata(track.Title, properties.Title)) return false;
-            string artist = BodianReader.ArtistKey(track.Artist), observedArtist = BodianReader.ArtistKey(properties.Artist);
+            string artist = BodianReader.ArtistKey(track.Artist);
+            string observedArtist = BodianReader.ArtistKey(track.Player == MusicPlayer.KuGou ?
+                KuGouProgress.SessionArtist(properties.Artist) : properties.Artist);
             bool confirmedArtist = artist.Length > 0 && observedArtist.Length > 0;
-            if (confirmedArtist && !string.Equals(artist, observedArtist, StringComparison.OrdinalIgnoreCase))
+            bool kuGouLead = track.Player == MusicPlayer.KuGou && track.KuGouLeadArtist.Length > 0 &&
+                string.Equals(BodianReader.ArtistKey(track.KuGouLeadArtist), observedArtist, StringComparison.OrdinalIgnoreCase);
+            if (confirmedArtist && !kuGouLead && !string.Equals(artist, observedArtist, StringComparison.OrdinalIgnoreCase))
             {
                 // NetEase's verified bridge may have the full credits while SMTC
                 // exposes only the lead artist. Require agreement on every reported name.
@@ -260,8 +284,9 @@ namespace MusicBar
                 var expected = new System.Collections.Generic.HashSet<string>(artist.Split('/'), StringComparer.OrdinalIgnoreCase);
                 if (!expected.IsSupersetOf(observedArtist.Split('/'))) return false;
             }
-            bool confirmedAlbum = !string.IsNullOrWhiteSpace(track.Album) && !string.IsNullOrWhiteSpace(properties.AlbumTitle);
-            if (confirmedAlbum && !SameMetadata(track.Album, properties.AlbumTitle)) return false;
+            string album = track.Player == MusicPlayer.KuGou ? KuGouProgress.AlbumName(properties.AlbumTitle, properties.AlbumArtist) : properties.AlbumTitle;
+            bool confirmedAlbum = !string.IsNullOrWhiteSpace(track.Album) && !string.IsNullOrWhiteSpace(album);
+            if (confirmedAlbum && !SameMetadata(track.Album, album)) return false;
             bool confirmedDuration = track.DurationSeconds > 0 && duration > 0;
             if (confirmedDuration && Math.Abs(track.DurationSeconds - duration) > 2) return false;
             return confirmedArtist || confirmedAlbum || confirmedDuration;

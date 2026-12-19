@@ -33,6 +33,18 @@ namespace MusicBar
         public bool QQRunning;
         public bool NetEaseRunning;
         public bool BodianRunning;
+        public bool KuGouRunning;
+        // A catalog duration is useful for display, never for controlling the
+        // player, matching a new recording or deciding whether SMTC can seek.
+        internal double DisplayDuration
+        {
+            get
+            {
+                if (Snapshot.Player == MusicPlayer.KuGou && Snapshot.DurationSeconds <= 0 && Document != null)
+                    return Document.MatchedDurationSeconds;
+                return Snapshot.DurationSeconds;
+            }
+        }
         public bool NeedsNetEaseIntegration
         {
             get { return Snapshot.Player == MusicPlayer.NetEase && Snapshot.HasTrack && !Snapshot.HasTimeline; }
@@ -46,6 +58,7 @@ namespace MusicBar
         private CancellationTokenSource lyricRequest;
         private int revision;
         private string trackKey = "";
+        private string kuGouRecording = "";
         private DateTime nextLyricRetryUtc = DateTime.MaxValue;
         private int consecutiveFailures;
         private int inconclusiveAttempts;
@@ -102,7 +115,7 @@ namespace MusicBar
             Settings.Normalize();
             Store.Save(Settings);
             nextPoll = DateTime.MinValue;
-            bool disabledCurrent = Snapshot.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || Snapshot.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled || Snapshot.Player == MusicPlayer.Bodian && !Settings.BodianEnabled;
+            bool disabledCurrent = Snapshot.Player != MusicPlayer.None && !Settings.PlayerEnabled(Snapshot.Player);
             if (disabledCurrent)
             {
                 CancelRequest();
@@ -122,17 +135,18 @@ namespace MusicBar
         }
         private async Task PollAsync()
         {
-            MusicSnapshot latest = await Reader.ReadAsync(Settings.QQEnabled, Settings.NetEaseEnabled, Settings.BodianEnabled, Settings.PreferredPlayer);
+            MusicSnapshot latest = await Reader.ReadAsync(Settings.QQEnabled, Settings.NetEaseEnabled, Settings.BodianEnabled, Settings.KuGouEnabled, Settings.PreferredPlayer);
             if (disposed) return;
             QQRunning = Reader.IsPlayerRunning(MusicPlayer.QQMusic);
             NetEaseRunning = Reader.IsPlayerRunning(MusicPlayer.NetEase);
             BodianRunning = Reader.IsPlayerRunning(MusicPlayer.Bodian);
+            KuGouRunning = Settings.KuGouEnabled && Reader.IsPlayerRunning(MusicPlayer.KuGou);
             ApplySnapshot(latest, DateTime.UtcNow);
         }
         internal void ApplySnapshot(MusicSnapshot latest, DateTime utcNow)
         {
             if (disposed) return;
-            if (latest != null && (latest.Player == MusicPlayer.QQMusic && !Settings.QQEnabled || latest.Player == MusicPlayer.NetEase && !Settings.NetEaseEnabled || latest.Player == MusicPlayer.Bodian && !Settings.BodianEnabled))
+            if (latest != null && latest.Player != MusicPlayer.None && !Settings.PlayerEnabled(latest.Player))
                 latest = new MusicSnapshot { Status = "当前播放器插件已关闭，等待已启用的播放器。" };
             LyricDocument previousBodianLyrics = Snapshot.BodianLyrics;
             if (latest != null && latest.HasTrack && !latest.IsPlaying && Snapshot.IsPlaying &&
@@ -150,9 +164,12 @@ namespace MusicBar
             LogPlaybackSnapshot(Snapshot, utcNow);
             if (Snapshot.HasTrack)
             {
-                if (trackKey != Snapshot.PlaybackKey)
+                bool gotRecording = Snapshot.Player == MusicPlayer.KuGou && Snapshot.KuGouSongHash.Length != 0 &&
+                    kuGouRecording != Snapshot.KuGouSongHash;
+                if (trackKey != Snapshot.PlaybackKey || gotRecording && kuGouRecording.Length != 0)
                 {
                     trackKey = Snapshot.PlaybackKey;
+                    kuGouRecording = Snapshot.KuGouSongHash;
                     DiagnosticsLog.Write("切歌", "播放器=" + MusicSnapshot.PlayerName(Snapshot.Player) +
                         " 歌名=" + Snapshot.Title + " 歌手=" + Snapshot.Artist + " 专辑=" + Snapshot.Album +
                         " 时长秒=" + Snapshot.DurationSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
@@ -164,6 +181,14 @@ namespace MusicBar
                     consecutiveFailures = inconclusiveAttempts = 0;
                     nextLyricRetryUtc = DateTime.MaxValue;
                     BeginLoad();
+                }
+                else if (gotRecording)
+                {
+                    kuGouRecording = Snapshot.KuGouSongHash;
+                    // A checkpoint can arrive after either an offline miss or
+                    // a successful online lookup. Do not repeat the latter.
+                    if (!ManualMode && !Searching && NeedsAutomaticLyrics) BeginLoad();
+                    else if (automaticDocument) Repository.BindKuGouCheckpoint(Snapshot, Document);
                 }
                 else if ((Document == null || automaticDocument) && !ManualMode &&
                     Snapshot.BodianLyrics != null && Snapshot.BodianLyrics != previousBodianLyrics)
@@ -300,6 +325,7 @@ namespace MusicBar
             {
                 LyricDocument document = await Repository.FindAsync(requestedTrack, request.Token);
                 if (disposed || request.IsCancellationRequested || requestedRevision != revision || requestedTrack.PlaybackKey != trackKey) return;
+                if (requestedTrack.Player == MusicPlayer.KuGou) Repository.BindKuGouCheckpoint(Snapshot, document);
                 if (document != null) LrcParser.EnsureTranslation(document);
                 bool keepExisting = Document != null && Document.HasTimedLyrics && documentPlaybackKey == requestedTrack.PlaybackKey &&
                     (document == null || !document.HasTimedLyrics);
@@ -455,7 +481,13 @@ namespace MusicBar
         private void UpdateLine()
         {
             LyricDocument completed = Document == null ? null : Document.CompletedDocument;
-            if (completed != null) Document = completed;
+            if (completed != null)
+            {
+                completed.MatchedDurationSeconds = Document.MatchedDurationSeconds;
+                completed.PendingKuGouMatch = Document.PendingKuGouMatch;
+                completed.PendingMatchGeneration = Document.PendingMatchGeneration;
+                Document = completed;
+            }
             if (Document != translatedDocument || (Document != null && observedTranslation != (Document.Translation ?? "")))
             {
                 if (Document != null) LrcParser.EnsureTranslation(Document);
@@ -483,7 +515,7 @@ namespace MusicBar
                     {
                         if (Settings.ShowTranslation || Settings.DesktopCardEnabled && Settings.DesktopCardTranslation)
                             translation = LrcParser.GetTranslationForLine(Document, index);
-                        double end = index + 1 < Document.Lines.Count ? Document.Lines[index + 1].Seconds : Snapshot.DurationSeconds;
+                        double end = index + 1 < Document.Lines.Count ? Document.Lines[index + 1].Seconds : DisplayDuration;
                         double singingEnd = end;
                         if (Settings.HideInstrumental && end - Document.Lines[index].Seconds >= Math.Max(20, Settings.InstrumentalHoldSeconds + 4))
                             singingEnd = Math.Min(end, Document.Lines[index].Seconds + Settings.InstrumentalHoldSeconds);

@@ -11,6 +11,7 @@ if (-not $outputPath.StartsWith($projectDirectory + [System.IO.Path]::DirectoryS
 New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
 $references = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility.dll','System.Runtime.Serialization.dll','System.Net.Http.dll','System.Web.Extensions.dll','System.Xml.dll')
 $references += Join-Path $frameworkDirectory 'System.Runtime.dll'
+$references += Join-Path $frameworkDirectory 'System.Runtime.InteropServices.WindowsRuntime.dll'
 $references += Join-Path $metadataDirectory 'Windows.Foundation.winmd'
 $references += Join-Path $metadataDirectory 'Windows.Media.winmd'
 $references += Join-Path $metadataDirectory 'Windows.Storage.winmd'
@@ -46,6 +47,8 @@ $sourcePaths += Join-Path $projectDirectory 'DesktopWallpaper.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopLyricMedia.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopSongFavorite.cs'
 $sourcePaths += Join-Path $projectDirectory 'QQDesktopSeek.cs'
+$sourcePaths += Join-Path $projectDirectory 'KuGouProgress.cs'
+$sourcePaths += Join-Path $projectDirectory 'KuGouTransport.cs'
 $arguments += $sourcePaths
 & $compilerPath @arguments
 if ($LASTEXITCODE -ne 0) { throw 'MusicBar 编译失败。' }
@@ -65,6 +68,8 @@ if ($Check) {
     $checkOutputPath = [System.IO.Path]::GetFullPath((Join-Path $projectDirectory 'checks\.build'))
     New-Item -ItemType Directory -Path $checkOutputPath -Force | Out-Null
     $lyricCheckSources = @('Models.cs','SettingsStore.cs','DiagnosticsLog.cs','LrcParser.cs','LyricRepository.cs','QQWordLyricDecoder.cs','LyricController.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs')
+    $lyricCheckSources += 'KuGouProgress.cs'
+    $lyricCheckSources += 'KuGouTransport.cs'
     $checkArguments = @('/nologo','/target:exe','/platform:anycpu','/utf8output',('/out:' + (Join-Path $checkOutputPath 'MusicBar.Checks.exe')),('/main:MusicBar.Checks'))
     foreach ($reference in $references) { $checkArguments += '/r:' + $reference }
     foreach ($source in ($lyricCheckSources + @('StartupRegistration.cs','QQDesktopSeek.cs'))) { $checkArguments += Join-Path $projectDirectory $source }

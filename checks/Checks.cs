@@ -29,6 +29,9 @@ namespace MusicBar
                 PlatformIsolationChecks().GetAwaiter().GetResult();
                 DesktopArtworkCatalogChecks().GetAwaiter().GetResult();
                 MultilingualBodianChecks().GetAwaiter().GetResult();
+                KuGouProgressChecks();
+                KuGouTransportChecks();
+                KuGouLyricChecks().GetAwaiter().GetResult();
                 BodianTransportLayoutChecks();
                 BodianFavoriteChecks();
                 QQFavoriteTrackChecks();
@@ -59,6 +62,16 @@ namespace MusicBar
                 Check(defaults.InterfaceStyle == "glass", "invalid interface style recovers to glass");
                 File.WriteAllText(Path.Combine(store.DataDirectory, "settings.json"), "{\"FontSize\":18,\"TextColor\":\"#123456\"}");
                 var legacy = store.Load(); Check(legacy.InterfaceMode == "dark" && legacy.FontSize == 18 && legacy.TextColor == "#123456", "legacy settings keep night mode and personal lyric colors");
+                Check(legacy.KuGouEnabled && legacy.PlayerEnabled(MusicPlayer.KuGou) && !legacy.PlayerEnabled(MusicPlayer.LrcLib),
+                    "legacy settings enable KuGou and keep LRCLIB a lyric source only");
+                legacy.PreferredPlayer = MusicPlayer.KuGou;
+                legacy.KuGouEnabled = false;
+                Check(store.Save(legacy) && !store.Load().KuGouEnabled && store.Load().PreferredPlayer == MusicPlayer.KuGou,
+                    "KuGou toggle and priority survive restart independently");
+                legacy.PreferredPlayer = MusicPlayer.LrcLib;
+                legacy.Normalize();
+                Check(legacy.PreferredPlayer == MusicPlayer.None && (int)MusicPlayer.LrcLib == 4 && (int)MusicPlayer.Bodian == 3,
+                    "lyric provider cannot become preferred player and existing player ids are stable");
                 Check(defaults.MaxCharactersPerLine == 0, "existing lyrics remain unlimited until a character limit is selected");
                 defaults.MaxCharactersPerLine = 12; store.Save(defaults);
                 Check(store.Load().MaxCharactersPerLine == 12, "per-line character limit survives restart");
@@ -541,25 +554,479 @@ namespace MusicBar
             }
         }
 
+        private static void KuGouProgressChecks()
+        {
+            foreach (string id in new[] { "kugou", "KuGou.exe", @"D:\KGMusic\KuGou.exe" })
+                Check(MusicSessionReader.IdentifyPlayer(id) == MusicPlayer.KuGou, "KuGou media session: " + id);
+            Check(MusicSessionReader.IdentifyPlayer("OtherKuGou.exe") == MusicPlayer.None &&
+                MusicSessionReader.IdentifyPlayer("KuGouHelper") == MusicPlayer.None, "ignore unrelated helpers");
+            DateTime start = new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Utc);
+            const string hash = "abcdef1234567890abcdef1234567890";
+            string ini = "[Other]\nLastPlayingSongPos=2\n[PlaybackState]\nLastPlayingTitleName=甲、乙 - 测试 - 原曲\n" +
+                "LastPlayingSongHash=" + hash.ToUpperInvariant() + "\nLastPlayingSongPos=12500\n[Other]\nLastPlayingSongPos=9";
+            KuGouProgress.Checkpoint sample;
+            Encoding gbk = Encoding.GetEncoding(936);
+            using (var input = new StreamReader(new MemoryStream(gbk.GetBytes(ini)), gbk, true))
+                sample = KuGouProgress.Parse(input, start);
+            var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "测试 - 原曲", Artist = "甲 / 乙",
+                IsPlaying = true, TimestampUtc = start.AddSeconds(2) };
+            Check(sample.Matches(song) && sample.SongHash == hash && sample.Milliseconds == 12500, "read GBK playback section and exact metadata");
+            var lead = song.Copy(); lead.Artist = "甲";
+            string caption = "甲、乙 - 测试 - 原曲 - 酷狗音乐 ";
+            for (int i = 0; i < caption.Length; i++)
+                Check(KuGouProgress.CaptionArtist(lead, caption.Substring(i) + caption.Substring(0, i)) == "甲、乙",
+                    "recover both artists at caption rotation " + i);
+            Check(KuGouProgress.CaptionArtist(lead, caption.Replace("甲、乙", "乙、甲")) == "" &&
+                KuGouProgress.CaptionArtist(lead, caption.Replace("原曲", "现场")) == "" &&
+                KuGouProgress.CaptionArtist(lead, "酷狗音乐") == "", "do not expand from unrelated, stale or placeholder titles");
+            var blank = song.Copy(); blank.Artist = "";
+            Check(KuGouProgress.CaptionArtist(blank, caption) == "甲、乙" &&
+                KuGouProgress.CheckpointArtist(blank, sample, DateTime.MinValue) == "甲、乙",
+                "missing KuGou artist can be recovered from the full window label or a fresh local title");
+            Check(KuGouProgress.CheckpointArtist(blank, sample, start.AddSeconds(1)) == "" &&
+                KuGouProgress.CheckpointArtist(lead, sample, DateTime.MinValue) == "",
+                "a previous playback record cannot replace credits after a track change");
+            blank.TimestampUtc = start.AddSeconds(40);
+            Check(KuGouProgress.CheckpointArtist(blank, sample, DateTime.MinValue) == "", "ignore stale artist records");
+            blank.Title = "原曲";
+            Check(KuGouProgress.CaptionArtist(blank, caption) == "", "do not match just the trailing part of a longer title");
+            blank.Title = "North Star";
+            const string rotating = "Mira / Sol - North Star - 酷狗音乐 ";
+            for (int i = 0; i < rotating.Length; i++)
+                Check(KuGouProgress.CaptionArtist(blank, rotating.Substring(i) + rotating.Substring(0, i)) == "Mira / Sol",
+                    "resolve missing artists throughout caption rotation " + i);
+            blank.Title += " (Live)";
+            Check(KuGouProgress.CaptionArtist(blank, rotating) == "" &&
+                KuGouProgress.CaptionArtist(blank, rotating.Replace("Star", "Star (Live)")) == "Mira / Sol",
+                "missing artist requires the full recording label");
+            Check(KuGouProgress.SessionArtist("未知歌手") == "" && KuGouProgress.SessionArtist("Unknown Artist") == "" &&
+                KuGouProgress.SessionArtist("Unknown") == "Unknown" && KuGouProgress.AlbumName("未知专辑", "《月光》") == "月光" &&
+                KuGouProgress.AlbumName("", "《Unknown Album》") == "", "placeholder credits and albums cannot block recovery");
+            Check(!sample.Matches(lead), "a partial artist alone is not sufficient for a duet checkpoint");
+            lead.Artist = KuGouProgress.CaptionArtist(lead, caption);
+            Check(sample.Matches(lead), "the verified window title resolves a duet checkpoint");
+            Check(KuGouProgress.AlbumName("专辑", "《其他》") == "专辑" && KuGouProgress.AlbumName("", "《专辑》") == "专辑" &&
+                KuGouProgress.AlbumName(null, "歌手") == "", "only a bracketed KuGou album is used as fallback");
+            var other = song.Copy(); other.Artist = "乙";
+            Check(!sample.Matches(other), "a different performer must not inherit the same title's position");
+            other = song.Copy(); other.Title += " (Live)";
+            Check(!sample.Matches(other), "preserve version labels");
+            Check(KuGouProgress.Parse(new StringReader(ini.Replace("12500", "-1")), start) == null &&
+                KuGouProgress.Parse(new StringReader(ini.Replace("12500", "86400001")), start) == null, "reject malformed playback positions");
+            Check(KuGouProgress.Parse(new StringReader(ini.Replace(hash.ToUpperInvariant(), "invalid")), start).SongHash == "",
+                "invalid identifiers cannot create offline bindings");
+            using (var clock = new KuGouProgress())
+            {
+                Func<double, bool, MusicSnapshot> read = (seconds, playing) => {
+                    var track = song.Copy(); track.TimestampUtc = start.AddSeconds(seconds); track.IsPlaying = playing;
+                    clock.Apply(track, sample, DateTime.MinValue); return track;
+                };
+                var initial = read(2, true);
+                Check(initial.HasTimeline && initial.EstimatedPosition && initial.PositionSeconds == 14.5 &&
+                    initial.DurationSeconds == 0 && initial.KuGouSongHash == hash, "age a fresh checkpoint without manufacturing native duration");
+                Check(initial.PositionAt(start.AddMinutes(10)) == 50.5, "limit extrapolation if the player stops reporting");
+                Check(read(3, false).PositionSeconds == 15.5, "pause freezes estimated progress");
+                for (int i = 4; i < 80; i++) read(i, false);
+                Check(read(80, true).PositionSeconds == 15.5 && read(81, true).PositionSeconds == 16.5,
+                    "a long pause cannot advance or expire a frozen clock");
+                sample.WrittenUtc = start.AddSeconds(82);
+                Check(read(82, true).PositionSeconds == 17.5, "an unrelated ini rewrite cannot rewind playback");
+                sample.Milliseconds = 60000; sample.WrittenUtc = start.AddSeconds(83);
+                Check(read(83, true).PositionSeconds == 60, "new checkpoint corrects a seek");
+                var replay = song.Copy(); replay.TimestampUtc = start.AddSeconds(84);
+                clock.Apply(replay, sample, replay.TimestampUtc.AddMilliseconds(-250));
+                Check(replay.PositionSeconds == .25 && replay.KuGouSongHash == "", "loop resets the clock and ignores pre-loop checkpoint");
+                song.Title = "新曲";
+                var switched = read(85, true);
+                Check(switched.HasTimeline && switched.PositionSeconds == 0 && switched.KuGouSongHash == "", "track change starts at zero without old identity");
+                Check(read(86, true).PositionSeconds == 1, "fresh song advances while waiting for its first checkpoint");
+                for (int i = 87; i < 124; i++) read(i, true);
+                Check(!read(124, true).HasTimeline, "missing checkpoints stop prediction");
+                clock.Reset();
+                song.Title = "测试 - 原曲";
+                Check(!read(125, true).HasTimeline, "stale checkpoint ignored on startup");
+                sample.WrittenUtc = start.AddSeconds(127);
+                Check(!read(126, true).HasTimeline && read(127, true).HasTimeline, "future checkpoint is usable only after its timestamp");
+            }
+        }
+
+        private static void KuGouTransportChecks()
+        {
+            var live = new MusicSnapshot { Title = "星光 (Live)", Artist = "小林", Player = MusicPlayer.KuGou };
+            Check(KuGouProgress.CaptionArtist(live, "星光 - 酷狗音乐 小林 - ") == "小林" &&
+                KuGouProgress.CaptionArtist(live, "小林 - 星光 (Live) - 酷狗音乐") == "小林", "short and full KuGou live captions");
+            Check(KuGouProgress.CaptionArtist(live, "星光 - 酷狗音乐 小林 - ", false) == "" &&
+                KuGouProgress.CaptionArtist(live, "星光 (Live) - 酷狗音乐 小林 - ", false) == "小林",
+                "a transport without a track link must include the full version in its rotating caption");
+            Check(KuGouTransport.ClockMatchesSlider(80, 228, .35) && KuGouTransport.ClockMatchesSlider(0, 228, 0) &&
+                KuGouTransport.ClockMatchesSlider(227, 228, 1), "KuGou clock and rounded slider agree across the recording");
+            Check(!KuGouTransport.ClockMatchesSlider(80, 228, .6) && !KuGouTransport.ClockMatchesSlider(0, 0, 0) &&
+                !KuGouTransport.ClockMatchesSlider(229, 228, 1) && !KuGouTransport.ClockMatchesSlider(0, 228, -1) &&
+                !KuGouTransport.ClockMatchesSlider(0, 228, double.NaN), "reject stale or missing unlabelled playback clocks");
+            Check(KuGouProgress.CaptionArtist(live, "小林 - 星光 (Remix) - 酷狗音乐") == "" &&
+                KuGouProgress.CaptionArtist(live, "小李 - 星光 - 酷狗音乐") == "", "reject other versions and performers");
+            Check(KuGouTransport.BarMatches(live, "星光 (Live) - 小林") &&
+                !KuGouTransport.BarMatches(live, "星光 - 小林") && !KuGouTransport.BarMatches(live, "星光 (Live) - 小李"),
+                "require the exact versioned song and artist on the playback bar");
+            Check(KuGouTransport.FavoriteFromButton("我喜欢", 1048576) == DesktopFavoriteState.NotFavorited &&
+                KuGouTransport.FavoriteFromButton("设置喜欢程度", 1048580) == DesktopFavoriteState.Favorited,
+                "logged-in KuGou heart before and after adding to favorites");
+            Check(KuGouTransport.FavoriteFromButton("我喜欢", 1048592) == DesktopFavoriteState.Favorited &&
+                KuGouTransport.FavoriteFromButton("取消喜欢", 0) == DesktopFavoriteState.Favorited, "checked or direct removal");
+            Check(KuGouTransport.FavoriteFromButton("设置喜欢程度", 1) == DesktopFavoriteState.Unavailable &&
+                KuGouTransport.FavoriteFromButton("我喜欢", 32768) == DesktopFavoriteState.Unavailable &&
+                KuGouTransport.FavoriteFromButton("我喜欢的音乐", 0) == DesktopFavoriteState.Unavailable, "skip disabled and unrelated controls");
+            var frame = new Rectangle(919, 316, 1060, 720);
+            var shadow = Rectangle.Inflate(frame, 15, 15);
+            Check(KuGouTransport.IsShadowFrame(frame, shadow, 0x08080000) &&
+                !KuGouTransport.IsShadowFrame(frame, shadow, 0x80000) &&
+                !KuGouTransport.IsShadowFrame(frame, new Rectangle(960, 480, 420, 443), 0x08080020),
+                "only a layered nonactivating player frame is ignored");
+            var menu = new Rectangle(-31919, -31407, 202, 63);
+            var cancel = new Rectangle(-31902, -31372, 50, 13);
+            var rating = new Rectangle(-31811, -31372, 85, 13);
+            var remove = new Rectangle(-31891, -31398, 19, 19);
+            Check(KuGouTransport.IsRemovalLayout(menu, remove, cancel, rating), "minimized favorite menu with labeled removal button");
+            Check(!KuGouTransport.IsRemovalLayout(menu, remove, rating, cancel) &&
+                !KuGouTransport.IsRemovalLayout(menu, remove, cancel, Rectangle.Empty) &&
+                !KuGouTransport.IsRemovalLayout(menu, new Rectangle(-31818, -31394, 15, 14), cancel, rating),
+                "never choose a rating or unknown menu button");
+            double fraction;
+            Check(KuGouTransport.TryFraction("25%", out fraction) && fraction == .25 &&
+                KuGouTransport.TryFraction("0%", out fraction) && fraction == 0, "read KuGou progress including loop resets");
+            foreach (string invalid in new[] { null, "", "-1%", "101%", "50", "NaN%", "abc%" })
+                Check(!KuGouTransport.TryFraction(invalid, out fraction), "invalid slider ignored: " + invalid);
+            Check(KuGouTransport.QueueDuration("星光", new[] { "星光 (Live)，时长:02:12", "星光，时长:02:48" }) == 168,
+                "only accept the matching queue title and duration");
+            Check(KuGouTransport.QueueDuration("星光", new[] { "星光，时长:02:48", "星光，时长:02:58" }) == 0,
+                "reject conflicting queue recordings");
+            Check(KuGouTransport.Clock("00:60") == 0 && KuGouTransport.Clock("1:02:03") == 3723 &&
+                KuGouTransport.Clock("123:00:00") == 0, "clock limits and hour handling");
+            Check(KuGouTransport.CanSeek(.25, 168, 60) && !KuGouTransport.CanSeek(.5, 168, 60) &&
+                !KuGouTransport.CanSeek(double.NaN, 168, 0) && !KuGouTransport.CanSeek(.2, 0, 0) &&
+                KuGouTransport.CanSeek(.75, 168, 0), "restrict preview seeks and disallow invalid positions");
+            using (var clock = new KuGouProgress())
+            {
+                var start = new DateTime(2026, 1, 2, 1, 0, 0, DateTimeKind.Utc);
+                Func<int, double, bool, MusicSnapshot> read = (ms, value, playing) => {
+                    var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "星光", Artist = "小林",
+                        KuGouFraction = value, DurationSeconds = 168, KuGouPreviewSeconds = 60,
+                        IsPlaying = playing, TimestampUtc = start.AddMilliseconds(ms) };
+                    var delayed = new KuGouProgress.Checkpoint { Name = "小林 - 星光", Milliseconds = ms, WrittenUtc = song.TimestampUtc };
+                    clock.Apply(song, delayed, DateTime.MinValue);
+                    return song;
+                };
+                var current = read(0, .25, true);
+                Check(current.HasTimeline && current.EstimatedPosition && current.PositionSeconds == 42,
+                    "first slider read takes precedence over stale checkpoint");
+                Check(Math.Abs(current.LimitSeek(.9) * 168 - 59) < .000001 && current.LimitSeek(.1) == .1, "preview thumb respects the available interval");
+                Check(read(500, .25, true).PositionSeconds == 42.5, "smooth progress within one percent");
+                Check(read(800, .1, true).PositionSeconds == 16.8, "seek corrects on next read");
+                var paused = read(1200, .1, false);
+                Check(read(2400, .1, false).PositionSeconds == paused.PositionSeconds, "paused slider remains stationary");
+                Check(read(2800, .35, true).PositionAt(start.AddSeconds(9)) == 60, "do not run beyond preview boundary");
+                Check(read(3000, .36, true).PositionAt(start.AddSeconds(9)) == 60, "rounded slider value cannot overshoot the preview");
+                Check(read(3100, 0, true).PositionSeconds == 0, "slider loop returns to zero");
+            }
+        }
+
         private sealed class InternationalFixture : HttpMessageHandler
         {
             internal string Title, Artist;
+            internal string TimedText, Translation;
+            internal object[] NetEaseSongs = new object[0];
+            internal string DuplicateTimeline;
             internal bool SawQuery;
+            internal Func<string, object[]> SearchResults;
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             {
                 string path = request.RequestUri.AbsolutePath;
                 string body;
-                if (request.RequestUri.Host == "music.163.com") body = "{\"code\":200,\"result\":{\"songs\":[]}}";
+                if (request.RequestUri.Host == "music.163.com" && path == "/api/song/lyric")
+                    body = new JavaScriptSerializer().Serialize(new { code = 200, lrc = new { lyric = TimedText }, tlyric = new { lyric = Translation } });
+                else if (request.RequestUri.Host == "music.163.com")
+                    body = new JavaScriptSerializer().Serialize(new { code = 200, result = new { songs = NetEaseSongs } });
                 else if (request.RequestUri.Host == "lrclib.net" && path == "/api/search")
                 {
-                    SawQuery = Uri.UnescapeDataString(request.RequestUri.Query.Substring(3)) == Title;
-                    body = new JavaScriptSerializer().Serialize(new[] { new { id = 17, trackName = Title,
-                        artistName = Artist, albumName = "Fixture", duration = 199 } });
+                    string query = Uri.UnescapeDataString(request.RequestUri.Query.Substring(3));
+                    SawQuery |= query == Title;
+                    var entries = new List<object> { new { id = 17, trackName = Title, artistName = Artist,
+                        albumName = "Fixture", duration = 199, syncedLyrics = TimedText ?? "[00:03.00]First" } };
+                    if (DuplicateTimeline != null) entries.Add(new { id = 18, trackName = Title, artistName = Artist,
+                        albumName = "Fixture", duration = 242, syncedLyrics = DuplicateTimeline });
+                    body = new JavaScriptSerializer().Serialize(SearchResults == null ? entries.ToArray() : SearchResults(query));
                 }
                 else if (request.RequestUri.Host == "lrclib.net" && path == "/api/get/17")
-                    body = new JavaScriptSerializer().Serialize(new { id = 17, syncedLyrics = "[00:01.00]" + Title + "\n[00:04.00]" + Artist });
+                    body = new JavaScriptSerializer().Serialize(new { id = 17, syncedLyrics = TimedText ?? "[00:01.00]" + Title + "\n[00:04.00]" + Artist });
                 else throw new InvalidOperationException("Unexpected fixture endpoint.");
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            }
+        }
+
+        private static async Task KuGouLyricChecks()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "MusicBar-KuGou-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var store = new SettingsStore(root);
+                var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "星光", Artist = "小林", EstimatedPosition = true,
+                    HasTimeline = true, PositionSeconds = 2 };
+                var fixture = new InternationalFixture { Title = song.Title, Artist = song.Artist };
+                using (var repo = new LyricRepository(store.DataDirectory, fixture))
+                {
+                    var lyrics = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                    Check(lyrics != null && lyrics.HasTimedLyrics && lyrics.MatchedDurationSeconds == 199 && song.DurationSeconds == 0,
+                        "unique match supplies a display duration only");
+                    Check(repo.FindCached(song) == null, "do not bind by title and performer alone");
+                    var identified = song.Copy(); identified.KuGouSongHash = new string('a', 32);
+                    repo.BindKuGouCheckpoint(identified, lyrics);
+                    var cached = repo.FindCached(identified);
+                    Check(cached != null && cached.MatchedDurationSeconds == 199, "late checkpoint enables offline lookup without a second request");
+                    var other = identified.Copy(); other.KuGouSongHash = new string('b', 32);
+                    Check(repo.FindCached(other) == null && repo.FindCached(song) == null, "offline bindings are recording-specific");
+                    using (var controller = new LyricController(new AppSettings { OnlineLyrics = false }, store, repo))
+                    {
+                        controller.ApplySnapshot(song, DateTime.UtcNow);
+                        Check(controller.Document == null, "wait for a verified recording while offline");
+                        controller.ApplySnapshot(identified, DateTime.UtcNow);
+                        Check(controller.DisplayDuration == 199 && controller.Current == song.Title, "offline lyrics appear on the first verified checkpoint");
+                        controller.ApplySnapshot(other, DateTime.UtcNow);
+                        Check(controller.Document == null && controller.DisplayDuration == 0, "same title with changed recording clears stale lyrics");
+                        controller.ApplySnapshot(identified, DateTime.UtcNow);
+                        controller.Settings.KuGouEnabled = false;
+                        controller.SettingsChanged(false);
+                        controller.ApplySnapshot(identified, DateTime.UtcNow);
+                        Check(!controller.Snapshot.HasTrack && controller.Document == null, "disabled plugin drops both current and in-flight media");
+                    }
+                }
+                var duplicate = new InternationalFixture { Title = song.Title, Artist = song.Artist, DuplicateTimeline = "[00:05.00]First" };
+                using (var repo = new LyricRepository(Path.Combine(root, "duplicate"), duplicate))
+                {
+                    song.KuGouSongHash = new string('c', 32);
+                    Check(await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false) == null, "different timelines need manual choice");
+                    duplicate.DuplicateTimeline = "[00:03.00]First";
+                    var shared = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                    Check(shared != null && shared.Lines[0].Seconds == 3 && shared.MatchedDurationSeconds == 0 &&
+                        repo.FindCached(song).MatchedDurationSeconds == 0, "identical timelines work online and offline without guessing a length");
+                }
+                await KuGouDeluxeChecks(root).ConfigureAwait(false);
+                await KuGouEditionChecks(root).ConfigureAwait(false);
+                await KuGouTranslationChecks(root).ConfigureAwait(false);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        private static async Task KuGouTranslationChecks(string root)
+        {
+            string path = Path.Combine(root, "translated");
+            var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "North Star", Artist = "Mira",
+                Album = "Fixture", DurationSeconds = 199 };
+            const string text = "[00:05]North wind\n[00:22]New dawn\n[00:41]Light above\n[01:15]Open sky\n[02:16]Long road\n[03:04]Almost home";
+            var first = new InternationalFixture { Title = song.Title, Artist = song.Artist, TimedText = text };
+            using (var repo = new LyricRepository(path, first))
+            {
+                var initial = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(initial != null && !initial.HasTranslation && initial.HasTimedLyrics, "cache original foreign lyrics");
+            }
+            var translated = new InternationalFixture { TimedText = text, Translation = "[00:05]北风\n[00:22]黎明\n[00:41]星光\n[01:15]晴空\n[02:16]长路\n[03:04]归途",
+                NetEaseSongs = new object[] { new { id = 51, name = song.Title, duration = 199500,
+                    artists = new[] { new { name = song.Artist } }, album = new { name = song.Album } } } };
+            using (var repo = new LyricRepository(path, translated, true))
+            {
+                var original = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(original != null && original.Source == "LRCLIB · 缓存" && !original.HasTranslation &&
+                    original.TranslationCompletion != null, "cached original appears before background enrichment");
+                await original.TranslationCompletion.ConfigureAwait(false);
+                Check(original.CompletedDocument != null && original.CompletedDocument.TranslationLines.Count == 6 &&
+                    original.CompletedDocument.Lines[1].Text == "New dawn", "same recording publishes paired lyrics");
+            }
+            using (var repo = new LyricRepository(path, new InternationalFixture(), true))
+            {
+                var cached = repo.FindCached(song);
+                Check(cached != null && cached.HasTranslation && cached.TranslationLines[1].Text == "黎明" &&
+                    cached.TranslationCompletion == null, "offline lookup reuses bilingual lyrics without a request");
+            }
+            var candidate = new LyricSearchResult { Player = MusicPlayer.NetEase, Title = song.Title, Artist = song.Artist,
+                Album = "Collection", DurationSeconds = 199.5, TitleAliases = new List<string> { "北极星" } };
+            Check(!LyricRepository.KuGouTranslationCandidate(song, candidate), "reject unrelated albums");
+            song.Album = "North Star"; song.Title = "North Star (北极星)";
+            Check(LyricRepository.KuGouTranslationCandidate(song, candidate), "translated single on a compilation needs a published alias");
+            candidate.TitleAliases.Clear();
+            Check(!LyricRepository.KuGouTranslationCandidate(song, candidate), "reject a compilation without its alias");
+            candidate.Album = song.Album; candidate.Artist = "Sol";
+            Check(!LyricRepository.KuGouTranslationCandidate(song, candidate), "reject a different performer");
+            candidate.Artist = song.Artist; candidate.DurationSeconds = 201;
+            Check(!LyricRepository.KuGouTranslationCandidate(song, candidate), "reject a different recording length");
+            candidate.DurationSeconds = 199; candidate.Title += " (Live)";
+            Check(!LyricRepository.KuGouTranslationCandidate(song, candidate), "reject a live translation of the studio track");
+            var refrain = LrcParser.Parse("[00:05]refrain\n[00:22]refrain\n[00:41]refrain\n[01:15]refrain\n[02:16]refrain");
+            Check(!LyricRepository.KuGouTranslationTimings(refrain, refrain, 199) &&
+                !LyricRepository.KuGouTranslationTimings(LrcParser.Parse(text), LrcParser.Parse(text.Replace("00:", "01:")), 199),
+                "a single repeated phrase or shifted timeline cannot verify another provider's translation");
+        }
+
+        private static async Task KuGouDeluxeChecks(string root)
+        {
+            var song = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "North Star", Artist = "Mira",
+                Album = "Sky (Deluxe Version)", DurationSeconds = 228, HasTimeline = true, PositionSeconds = 2 };
+            const string timeline = "[00:01.00]First\n[00:04.00]Second";
+            Func<int, string, string, string, double, string, object> entry = (id, title, artist, album, seconds, lyrics) =>
+                new { id, trackName = title, artistName = artist, albumName = album, duration = seconds, syncedLyrics = lyrics };
+            object match = entry(18, song.Title, song.Artist, "Sky", 228.4, timeline);
+            object other = entry(19, song.Title, song.Artist, "Sky", 228, "[00:03.00]Other");
+            object exact = entry(17, song.Title, song.Artist, song.Album, 228, timeline);
+            var fixture = new InternationalFixture { Title = song.Title, Artist = song.Artist,
+                SearchResults = q => q == song.Title + " " + song.Artist ? new[] { match } : new object[0] };
+            var store = new SettingsStore(Path.Combine(root, "deluxe"));
+            using (var repo = new LyricRepository(store.DataDirectory, fixture))
+            {
+                var doc = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(fixture.SawQuery && doc != null && doc.Lines.Count == 2 && doc.MatchedDurationSeconds == 228.4,
+                    "KuGou finds the unique timed base album by title and artist while keeping the recording duration");
+            }
+            using (var repo = new LyricRepository(store.DataDirectory, new InternationalFixture()))
+            using (var controller = new LyricController(new AppSettings { OnlineLyrics = false, ShowSongWhenMissing = true }, store, repo))
+            {
+                controller.ApplySnapshot(song, DateTime.UtcNow);
+                Check(!controller.IsSongInfo && controller.Current == "First" && controller.DisplayDuration == 228,
+                    "offline restart displays a lyric instead of song info and keeps the player clock");
+                var later = song.Copy(); later.PositionSeconds = 5;
+                controller.ApplySnapshot(later, DateTime.UtcNow);
+                Check(controller.Current == "Second", "KuGou taskbar advances to the next cached lyric");
+                later.DurationSeconds = 233;
+                Check(repo.FindCached(later) == null, "do not reuse a binding for a changed duration");
+            }
+            var cases = new InternationalFixture { Title = song.Title, Artist = song.Artist };
+            using (var repo = new LyricRepository(Path.Combine(root, "edition"), cases))
+            {
+                cases.SearchResults = q => q == song.Title ? new[] { match } : new[] { other };
+                Check(await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false) == null,
+                    "ambiguous recordings across two search pages stay unbound");
+                cases.SearchResults = q => new[] { exact, entry(20, song.Title, song.Artist, song.Album, 228, timeline), match };
+                Check(await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false) == null,
+                    "a standard album cannot override ambiguous deluxe recordings");
+                cases.SearchResults = q => new[] {
+                    entry(21, "North Star (Live)", song.Artist, "Sky", 228, timeline),
+                    entry(22, song.Title, "Mira / Guest", "Sky", 228, timeline),
+                    entry(23, song.Title, song.Artist, "Sky (Remix)", 228, timeline),
+                    entry(24, song.Title, song.Artist, "Sky", 229.1, timeline) };
+                Check(await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false) == null,
+                    "edition fallback preserves title, all artists, album and one second limit");
+                cases.SearchResults = q => new[] { entry(25, song.Title, song.Artist, "Sky", 228, "plain text") };
+                Check(await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false) == null && repo.FindCached(song) == null,
+                    "untimed edition results are not bound");
+                cases.SearchResults = q => new[] { match };
+                var incomplete = song.Copy(); incomplete.DurationSeconds = 0;
+                Check(await repo.FindAsync(incomplete, CancellationToken.None).ConfigureAwait(false) == null,
+                    "no edition fallback without a duration");
+                var live = song.Copy(); live.Album = "Sky (Live)";
+                Check(await repo.FindAsync(live, CancellationToken.None).ConfigureAwait(false) == null,
+                    "live albums cannot lose their version label");
+                var edition = song.Copy(); edition.Album = "Sky (Deluxe Edition)";
+                var unique = await repo.FindAsync(edition, CancellationToken.None).ConfigureAwait(false);
+                Check(unique != null && unique.Lines[0].Text == "First", "deduplicate identical IDs across pages for deluxe editions");
+                cases.SearchResults = q => q == song.Title ? new[] { match } : new[] { exact };
+                var preferred = await repo.FindAsync(song, CancellationToken.None).ConfigureAwait(false);
+                Check(preferred != null && preferred.Lines[0].Text == song.Title, "exact album wins even on the second page");
+                var ordinary = song.Copy(); ordinary.Album = "Ordinary";
+                cases.SearchResults = q => q == song.Title ? new object[0] :
+                    new[] { entry(17, ordinary.Title, ordinary.Artist, ordinary.Album, 228, timeline) };
+                var normal = await repo.FindAsync(ordinary, CancellationToken.None).ConfigureAwait(false);
+                Check(normal != null && normal.HasTimedLyrics, "artist query also recovers ordinary albums outside the title-only results");
+            }
+        }
+
+        private sealed class EditionFixture : HttpMessageHandler
+        {
+            internal int OtherDuration = 176796;
+            internal bool DifferentLyrics;
+            internal bool SplitLines;
+            internal bool StaleFirst;
+            internal string SecondAlbum = "Night (Expanded Edition)";
+            internal int Fetches;
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                object body;
+                if (request.RequestUri.Host == "music.163.com" && request.RequestUri.AbsolutePath == "/api/search/get/web")
+                {
+                    var artists = new[] { new { name = "箐" } };
+                    var songs = new List<object> {
+                        new { id = 32, name = "光", duration = OtherDuration, album = new { name = SecondAlbum }, artists },
+                        new { id = 31, name = "光", duration = 176796, album = new { name = "Night (Deluxe)" }, artists },
+                        new { id = 33, name = "光 (Live)", duration = 176796, album = new { name = "Night" }, artists }
+                    };
+                    if (StaleFirst) songs.Add(new { id = 30, name = "光", duration = 176796, album = new { name = "Night (Deluxe)" }, artists });
+                    body = new { code = 200, result = new { songs } };
+                }
+                else if (request.RequestUri.Host == "music.163.com" && request.RequestUri.AbsolutePath == "/api/song/lyric")
+                {
+                    Fetches++;
+                    if (StaleFirst && request.RequestUri.Query.Contains("id=30")) throw new InvalidOperationException("Stale catalogue ID");
+                    bool second = request.RequestUri.Query.Contains("id=32");
+                    string lrc = "[00:03]one\n[00:09]two\n[00:14]three\n[00:18]four\n[00:25]five\n[00:31]six";
+                    if (second)
+                    {
+                        if (SplitLines) lrc = "[00:03]o\n[00:05]ne\n[00:09]two\n[00:14]three\n[00:18]four\n[00:25]five\n[00:31]six";
+                        else lrc = DifferentLyrics ? lrc.Replace("00:", "01:") : lrc.Replace("one", "One!");
+                    }
+                    body = new { code = 200, lrc = new { lyric = lrc }, tlyric = new { lyric = "[00:03]一\n[00:09]二" } };
+                }
+                else if (request.RequestUri.Host == "lrclib.net") body = new object[0];
+                else throw new InvalidOperationException("No more test providers.");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                    Content = new StringContent(new JavaScriptSerializer().Serialize(body), Encoding.UTF8, "application/json") });
+            }
+        }
+
+        private static async Task KuGouEditionChecks(string root)
+        {
+            var track = new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "光", Album = "Night", DurationSeconds = 176,
+                Artist = KuGouProgress.CaptionArtist(new MusicSnapshot { Player = MusicPlayer.KuGou, Title = "光" }, "箐 - 光 - 酷狗音乐") };
+            var conflicting = new EditionFixture { OtherDuration = 176795 };
+            using (var repo = new LyricRepository(Path.Combine(root, "conflict"), conflicting))
+            {
+                Check(await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false) == null && conflicting.Fetches == 0,
+                    "different millisecond durations across editions require manual selection");
+                conflicting.OtherDuration = 176796;
+                conflicting.DifferentLyrics = true;
+                Check(await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false) == null && repo.FindCached(track) == null,
+                    "same duration cannot justify two conflicting timelines");
+            }
+            var editions = new EditionFixture();
+            string directory = Path.Combine(root, "similar");
+            using (var repo = new LyricRepository(directory, editions))
+            {
+                var doc = await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false);
+                Check(doc != null && doc.HasTimedLyrics && doc.HasTranslation && editions.Fetches == 2,
+                    "standard album can recover corroborated translated lyrics on deluxe and expanded editions");
+            }
+            using (var repo = new LyricRepository(directory, new EditionFixture()))
+            {
+                var cached = repo.FindCached(track);
+                Check(cached != null && cached.HasTranslation && cached.MatchedDurationSeconds == 176.796,
+                    "verified cross-edition lyrics retain translations and actual provider duration offline");
+                var different = track.Copy(); different.Artist = "苏";
+                Check(repo.FindCached(different) == null, "different artist with same title cannot inherit a cached edition");
+                different = track.Copy(); different.Album = "Night (Remastered)";
+                Check(await repo.FindAsync(different, CancellationToken.None).ConfigureAwait(false) == null,
+                    "remastered releases are distinct recordings");
+                different = track.Copy(); different.Player = MusicPlayer.Bodian;
+                Check(await repo.FindAsync(different, CancellationToken.None).ConfigureAwait(false) == null,
+                    "KuGou edition matching does not loosen other players' album checks");
+            }
+            var stale = new EditionFixture { StaleFirst = true };
+            using (var repo = new LyricRepository(Path.Combine(root, "stale"), stale))
+            {
+                var doc = await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false);
+                Check(doc != null && doc.HasTranslation && stale.Fetches == 3, "two valid recordings agree after a stale ID");
+            }
+            var split = new EditionFixture { SplitLines = true };
+            using (var repo = new LyricRepository(Path.Combine(root, "split"), split))
+            {
+                var doc = await repo.FindAsync(track, CancellationToken.None).ConfigureAwait(false);
+                Check(doc != null && doc.HasTimedLyrics && doc.HasTranslation && split.Fetches == 2,
+                    "same lyric remains matched when one source splits a phrase into adjacent lines");
             }
         }
 

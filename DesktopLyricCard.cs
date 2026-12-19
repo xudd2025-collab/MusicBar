@@ -76,6 +76,8 @@ namespace MusicBar
         private Color wallpaperTint, lyricTint, translationTint, metadataTint, transportTint, coverTint;
         private bool readingFavorite;
         private DesktopFavoriteState favoriteState;
+        private DateTime kuGouActionCompleted;
+        private long favoriteHintUntil;
         private int lockDelayMilliseconds = AppSettings.DefaultDesktopCardAutoLockSeconds * 1000;
         private int visibilityRevision;
         private long nextFrame, nextCommands, nextArtwork, nextFavoriteCheck;
@@ -344,6 +346,21 @@ namespace MusicBar
             nextFrame = elapsed + (interactive || followingLine ? 32 : 75);
             bool trackChanged = key != trackKey;
             if (trackChanged) ResetTrack(key);
+            // KuGou already reports the button on each playback poll. Use it
+            // immediately in both cards, even while the slider is loading.
+            bool kuGouPoll = track.Player == MusicPlayer.KuGou && (track.EstimatedPosition || !track.HasTimeline);
+            if (kuGouPoll && !sending && track.TimestampUtc > kuGouActionCompleted)
+            {
+                if (track.KuGouFavorite != DesktopFavoriteState.Unavailable) nextFavoriteCheck = elapsed + 1400;
+                if ((track.KuGouFavorite != DesktopFavoriteState.Unavailable || elapsed >= nextFavoriteCheck) &&
+                    favoriteState != track.KuGouFavorite)
+                {
+                    favoriteState = track.KuGouFavorite;
+                    needsPresent = true;
+                    favoriteHintUntil = 0;
+                }
+            }
+            if (favoriteHintUntil != 0 && elapsed >= favoriteHintUntil) { favoriteHintUntil = 0; needsPresent = true; }
             if (Visible)
             {
                 if (!ShowSong && seeking) CancelSeek();
@@ -356,7 +373,7 @@ namespace MusicBar
             // The desktop card also feeds the taskbar, even when desktop artwork is hidden.
             // The popup consumes the same images and never races a second request against it.
             if (!taskbarPopup && key.Length != 0) UpdateArtwork(track, elapsed);
-            if (controlsVisible && ShowSong && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
+            if (!kuGouPoll && controlsVisible && ShowSong && !readingFavorite && !sending && elapsed >= nextFavoriteCheck)
                 RefreshFavoriteAsync(track, key, elapsed);
         }
 
@@ -378,6 +395,8 @@ namespace MusicBar
             commands = DesktopMediaCommand.None;
             requestedPlayback = DesktopMediaCommand.None;
             favoriteState = DesktopFavoriteState.Unavailable;
+            kuGouActionCompleted = DateTime.MinValue;
+            favoriteHintUntil = 0;
             nextCommands = nextArtwork = nextFavoriteCheck = 0;
             needsPresent = true;
         }
@@ -688,7 +707,7 @@ namespace MusicBar
                 {
                     seeking = true;
                     seekingTrack = trackKey;
-                    seekFraction = FractionAt(layout.Progress, e.X);
+                    seekFraction = track.LimitSeek(FractionAt(layout.Progress, e.X));
                     Capture = true;
                     Render(false);
                     return;
@@ -717,7 +736,7 @@ namespace MusicBar
             if (!locked && autoLock) idleClock.Restart();
             if (seeking)
             {
-                double fraction = FractionAt(GetLayout().Progress, e.X);
+                double fraction = controller.Snapshot.LimitSeek(FractionAt(GetLayout().Progress, e.X));
                 if (fraction != seekFraction)
                 {
                     seekFraction = fraction;
@@ -833,7 +852,7 @@ namespace MusicBar
             else if (seeking)
             {
                 string key = seekingTrack;
-                double fraction = FractionAt(GetLayout().Progress, e.X);
+                double fraction = controller.Snapshot.LimitSeek(FractionAt(GetLayout().Progress, e.X));
                 CancelSeek();
                 if (ShowSong && key == controller.Snapshot.PlaybackKey && CanUse(DesktopMediaCommand.Seek))
                 {
@@ -921,16 +940,26 @@ namespace MusicBar
                 {
                     int revision = visibilityRevision;
                     bool favorite = favoriteState != DesktopFavoriteState.Favorited;
-                    if (track.Player == MusicPlayer.QQMusic && !favorite)
+                    if ((track.Player == MusicPlayer.QQMusic || track.Player == MusicPlayer.KuGou) && !favorite)
                     {
-                        var choice = MessageBox.Show(this, "要从 QQ 音乐的「喜欢」移除《" + track.Title + "》吗？",
+                        string message = "要从 " + MusicSnapshot.PlayerName(track.Player) + " 的「喜欢」移除《" + track.Title + "》吗？";
+                        if (track.Player == MusicPlayer.KuGou) message += "\n酷狗可能会要求你在客户端完成安全验证。";
+                        var choice = MessageBox.Show(this, message,
                             "取消喜欢", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
                         if (choice != DialogResult.OK || IsDisposed || track.PlaybackKey != controller.Snapshot.PlaybackKey) return;
                     }
                     var state = await controller.Reader.ToggleDesktopFavoriteAsync(track, favorite);
                     await cardThread;
                     if (revision == visibilityRevision && trackKey == track.PlaybackKey && trackKey == controller.Snapshot.PlaybackKey)
+                    {
                         favoriteState = state;
+                        if (track.Player == MusicPlayer.KuGou)
+                        {
+                            kuGouActionCompleted = DateTime.UtcNow;
+                            var expected = favorite ? DesktopFavoriteState.Favorited : DesktopFavoriteState.NotFavorited;
+                            favoriteHintUntil = state == expected ? 0 : frameClock.ElapsedMilliseconds + 4500;
+                        }
+                    }
                     nextFavoriteCheck = 0;
                 }
                 else
@@ -1020,19 +1049,20 @@ namespace MusicBar
             double lineProgress = timedLine ? controller.OriginalLineProgress : 0;
             if (timedLine && (lyricIndex != controller.CurrentLineIndex || string.IsNullOrWhiteSpace(controller.Current))) lineProgress = 1;
             double sung = Settings.KaraokeEnabled ? lineProgress : 0;
-            bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
+            double displayDuration = controller.DisplayDuration;
+            bool hasTimeline = showSong && track.HasTimeline;
             long elapsed = frameClock.ElapsedMilliseconds;
             var playButton = PlayButtonCommand(track);
             double position = hasTimeline ? track.CurrentPosition : 0;
             double requestedPosition = seekFraction * track.DurationSeconds;
             if (seekPreviewUntil > 0 && (elapsed >= seekPreviewUntil || Math.Abs(position - requestedPosition) < .8))
                 seekPreviewUntil = 0;
-            bool previewSeek = hasTimeline && seekingTrack == track.PlaybackKey && (seeking || seekPreviewUntil > 0);
+            bool previewSeek = hasTimeline && track.DurationSeconds > 0 && seekingTrack == track.PlaybackKey && (seeking || seekPreviewUntil > 0);
             if (previewSeek) position = requestedPosition;
             float motion = TransportMotion(elapsed);
-            double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / track.DurationSeconds)) : 0;
+            double fraction = hasTimeline && displayDuration > 0 ? Math.Max(0, Math.Min(1, position / displayDuration)) : 0;
             int progress = (int)(fraction * layout.Progress.Width);
-            int seconds = (int)position, duration = (int)track.DurationSeconds;
+            int seconds = (int)position, duration = (int)displayDuration;
             float lockProgress = LockAnimationProgress(elapsed);
             float lockPulse = animateLockClick ? (1 - lockProgress) * (1 - lockProgress) : 0;
             var cover = layout.Cover;
@@ -1571,15 +1601,19 @@ namespace MusicBar
             Color text = PlaybackInk(controlsLight, false, shadow, transportTint);
             Color muted = PlaybackInk(controlsLight, true, shadow, transportTint);
             Color secondary = PlaybackInk(light, true, shadow, wallpaperTint);
-            bool hasTimeline = showSong && track.HasTimeline && track.DurationSeconds > 0;
-            double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / track.DurationSeconds)) : 0;
-            string elapsed = hasTimeline ? Clock(position) : "–:––", total = hasTimeline ? Clock(track.DurationSeconds) : "–:––";
+            double displayDuration = controller.DisplayDuration;
+            bool hasTimeline = showSong && track.HasTimeline && displayDuration > 0;
+            double fraction = hasTimeline ? Math.Max(0, Math.Min(1, position / displayDuration)) : 0;
+            string elapsed = showSong && track.HasTimeline ? (track.EstimatedPosition ? "≈" : "") + Clock(position) : "–:––";
+            string total = hasTimeline ? Clock(displayDuration) : "–:––";
+            if (hasTimeline && track.KuGouPreviewSeconds > 0)
+                total = "试听 " + Clock(track.KuGouPreviewSeconds) + " / " + total;
             if (showSong)
             {
                 bool labelLight = LightBackdrop(metadataTint, light);
                 PaintMetadata(graphics, track.Title, layout.Title, layout.Unit(layout.IsPopup ? 18 : 15), FontStyle.Bold,
                     Fade(PlaybackInk(labelLight, false, shadow, metadataTint), opacity));
-                PaintMetadata(graphics, track.Artist, layout.Artist, layout.Unit(12), FontStyle.Regular,
+                PaintMetadata(graphics, favoriteHintUntil > 0 ? "请在酷狗中确认" : track.Artist, layout.Artist, layout.Unit(12), FontStyle.Regular,
                     Fade(PlaybackInk(labelLight, true, shadow, metadataTint), opacity));
                 if (layout.IsPopup)
                 {
@@ -1599,7 +1633,7 @@ namespace MusicBar
             var progress = layout.Progress;
             float center = progress.Top + progress.Height / 2f;
             float marker = progress.Left + (float)(progress.Width * fraction);
-            bool canSeek = hasTimeline && (commands & DesktopMediaCommand.Seek) != 0;
+            bool canSeek = hasTimeline && track.DurationSeconds > 0 && (commands & DesktopMediaCommand.Seek) != 0;
             Color accent = light ? Color.FromArgb(33, 75, 117) : Color.FromArgb(196, 224, 254);
             if (shadow) accent = secondary;
             else if (WallpaperColors && !wallpaperTint.IsEmpty)
@@ -1611,6 +1645,12 @@ namespace MusicBar
             {
                 rail.StartCap = rail.EndCap = fill.StartCap = fill.EndCap = LineCap.Round;
                 graphics.DrawLine(rail, progress.Left, center, progress.Right, center);
+                if (hasTimeline && track.KuGouPreviewSeconds > 0 && track.KuGouPreviewSeconds < displayDuration)
+                {
+                    float limit = progress.Left + (float)(progress.Width * track.KuGouPreviewSeconds / displayDuration);
+                    using (var available = new Pen(Fade(Color.FromArgb(120, secondary), opacity), progress.Height))
+                        graphics.DrawLine(available, progress.Left, center, limit, center);
+                }
                 if (hasTimeline && fraction > 0) graphics.DrawLine(fill, progress.Left, center, marker, center);
                 if (hasTimeline && canSeek)
                 {

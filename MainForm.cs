@@ -24,14 +24,14 @@ namespace MusicBar
         private readonly List<Panel> pages = new List<Panel>();
         private readonly List<Button> navigation = new List<Button>();
         private Label headerStatus, footerStatus, songTitle, songArtist, liveLine, liveTranslation, connectionHint, qqStatus, neteaseStatus, lyricStatus, manualStatus;
-        private Label positionLabel, bodianStatus;
+        private Label positionLabel, bodianStatus, kuGouStatus;
         private Label lyricCacheStatus, lyricCacheResult;
         private Button previewButton, manualButton, usePlayerButton, dragButton, neteaseLaunchButton;
         private readonly System.Windows.Forms.Timer neteaseStartTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private string pendingNetEasePath = "", neteaseRecoveryStatus = "";
         private DateTime neteaseStartDeadline;
         private bool verifyingNetEaseStart;
-        private CheckBox qqSwitch, neteaseSwitch, bodianSwitch, overlaySwitch, onlineSwitch, positionLock;
+        private CheckBox qqSwitch, neteaseSwitch, bodianSwitch, kuGouSwitch, overlaySwitch, onlineSwitch, positionLock;
         private CheckBox desktopEnabled, overviewDesktop, overviewCover;
         private readonly System.Windows.Forms.Timer desktopAppearanceTimer = new System.Windows.Forms.Timer { Interval = 300 };
         private readonly List<string> installedFontNames = new List<string>();
@@ -398,19 +398,27 @@ namespace MusicBar
             var rule = new Panel { BackColor = Theme.Border }; rule.SetBounds(190, 110, 538, 1); rule.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(rule);
             liveLine = Theme.Label("", 11, Theme.Accent); liveLine.AutoEllipsis = true; liveLine.SetBounds(190, 116, 538, 27); liveLine.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveLine);
             liveTranslation = Theme.Label("", 9, Theme.Muted); liveTranslation.AutoEllipsis = true; liveTranslation.SetBounds(190, 144, 538, 25); liveTranslation.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; now.Controls.Add(liveTranslation); page.Controls.Add(now);
-            var playersRow = new TableLayoutPanel { Height = 164, ColumnCount = 3, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 16) };
-            for (int i = 0; i < 3; i++) playersRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
+            var playersRow = new TableLayoutPanel { Height = 164, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 16) };
+            for (int i = 0; i < playersRow.ColumnCount; i++) playersRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
             playersRow.Controls.Add(PluginCard(MusicPlayer.QQMusic, out qqSwitch, out qqStatus), 0, 0);
             playersRow.Controls.Add(PluginCard(MusicPlayer.NetEase, out neteaseSwitch, out neteaseStatus), 1, 0);
             playersRow.Controls.Add(PluginCard(MusicPlayer.Bodian, out bodianSwitch, out bodianStatus), 2, 0);
+            playersRow.Controls.Add(PluginCard(MusicPlayer.KuGou, out kuGouSwitch, out kuGouStatus), 3, 0);
             page.Controls.Add(playersRow);
             var s = controller.Settings; var players = SettingsGrid("播放器优先级");
-            preferred = Theme.Combo(); preferred.Items.AddRange(new object[] { "自动选择正在播放的播放器", "优先 QQ 音乐", "优先网易云音乐", "优先波点音乐" }); preferred.SelectedIndex = (int)s.PreferredPlayer;
-            preferred.SelectedIndexChanged += delegate { if (!updating) { s.PreferredPlayer = (MusicPlayer)preferred.SelectedIndex; Apply(false); } }; AddSetting(players, "播放器选择", preferred, "多个播放器同时播放时按优先级选择。");
+            // LRCLIB is a lyric provider and has a persisted enum value between players.
+            var choices = new[] { MusicPlayer.None, MusicPlayer.QQMusic, MusicPlayer.NetEase, MusicPlayer.Bodian, MusicPlayer.KuGou };
+            preferred = Theme.Combo();
+            foreach (var choice in choices)
+                preferred.Items.Add(choice == MusicPlayer.None ? "自动选择正在播放的播放器" : "优先" + (choice == MusicPlayer.QQMusic ? " " : "") + MusicSnapshot.PlayerName(choice));
+            preferred.SelectedIndex = Math.Max(0, Array.IndexOf(choices, s.PreferredPlayer));
+            preferred.SelectedIndexChanged += delegate { if (!updating && preferred.SelectedIndex >= 0) { s.PreferredPlayer = choices[preferred.SelectedIndex]; Apply(false); } };
+            AddSetting(players, "播放器选择", preferred, "多个播放器同时播放时按优先级选择。");
             page.Controls.Add(players);
             qqSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.QQEnabled = qqSwitch.Checked; Apply(false); } };
             neteaseSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.NetEaseEnabled = neteaseSwitch.Checked; Apply(false); } };
             bodianSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.BodianEnabled = bodianSwitch.Checked; Apply(false); } };
+            kuGouSwitch.CheckedChanged += delegate { if (!updating) { controller.Settings.KuGouEnabled = kuGouSwitch.Checked; Apply(false); } };
             var bar = new FlowLayoutPanel { Height = 45, WrapContents = false, Margin = new Padding(0, 0, 0, 12) };
             previewButton = Theme.Button("预览效果", false); previewButton.Width = 138; previewButton.Click += delegate { positionPreview = false; controller.Settings.PreviewEnabled = !controller.Settings.PreviewEnabled; Apply(false); };
             var settings = Theme.Button("歌词外观", true); settings.Width = 138; settings.Click += delegate { SelectPage(SettingsPage.Appearance); };
@@ -444,11 +452,12 @@ namespace MusicBar
 
         private Panel PluginCard(MusicPlayer player, out CheckBox toggle, out Label status)
         {
-            var card = Theme.Card(); card.Width = 300; card.Dock = DockStyle.Fill; card.Margin = new Padding(player == MusicPlayer.QQMusic ? 0 : 5, 0, player == MusicPlayer.Bodian ? 0 : 5, 0);
+            var card = Theme.Card(); card.Width = 300; card.Dock = DockStyle.Fill; card.Margin = new Padding(player == MusicPlayer.QQMusic ? 0 : 5, 0, player == MusicPlayer.KuGou ? 0 : 5, 0);
             var name = Theme.Label(MusicSnapshot.PlayerName(player), 13, Theme.Text); name.SetBounds(14, 10, 148, 30); name.Font = Theme.Font(13, FontStyle.Bold); card.Controls.Add(name);
             status = Theme.Label("检测中", 9, Theme.Muted); status.AutoEllipsis = true; status.SetBounds(14, 42, 272, 24); status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; card.Controls.Add(status);
-            bool enabled = player == MusicPlayer.QQMusic ? controller.Settings.QQEnabled : player == MusicPlayer.NetEase ? controller.Settings.NetEaseEnabled : controller.Settings.BodianEnabled;
+            bool enabled = controller.Settings.PlayerEnabled(player);
             toggle = Theme.Check("启用插件", enabled); toggle.Location = new Point(14, 74); card.Controls.Add(toggle);
+            toggle.AccessibleName = "启用" + MusicSnapshot.PlayerName(player);
             var open = Theme.Button(player == MusicPlayer.NetEase ? "启动网易云接入" : "打开播放器", false); open.SetBounds(14, 113, 272, 32); open.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; open.Click += delegate { LaunchPlayer(player); }; card.Controls.Add(open);
             if (player == MusicPlayer.NetEase) neteaseLaunchButton = open;
             return card;
@@ -975,7 +984,7 @@ namespace MusicBar
             var page = Page("歌词管理", "歌词不匹配时可手动选择或导入本地 LRC。选择结果会绑定当前歌曲。");
             var s = controller.Settings;
             onlineSwitch = Theme.Check("自动获取在线歌词", s.OnlineLyrics); onlineSwitch.CheckedChanged += delegate { if (!updating) { s.OnlineLyrics = onlineSwitch.Checked; if (!s.OnlineLyrics && searchRequest != null) searchRequest.Cancel(); Apply(true); } };
-            var sources = SettingsGrid("歌词来源"); AddSetting(sources, "在线匹配", onlineSwitch, "按曲目信息向歌词源查询。波点支持网易云、LRCLIB 和 QQ 音乐。"); page.Controls.Add(sources);
+            var sources = SettingsGrid("歌词来源"); AddSetting(sources, "在线匹配", onlineSwitch, "酷狗和波点可匹配网易云、QQ 音乐和 LRCLIB 的歌词。"); page.Controls.Add(sources);
             var search = new TableLayoutPanel { Height = 46, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 10, 0, 8) };
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128)); search.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
             lyricSource = Theme.Combo(); lyricSource.Items.AddRange(new object[] { "QQ 音乐", "网易云音乐", "LRCLIB" }); lyricSource.SelectedIndex = 0; lyricSource.Dock = DockStyle.Fill;
@@ -1056,7 +1065,7 @@ namespace MusicBar
         {
             var page = Page("关于 MusicBar", "Windows 任务栏歌词工具 · " + AppUpdateService.VersionLabel + " · MIT 开源");
             var card = Theme.Card(); card.Height = 368; card.Margin = new Padding(0, 12, 0, 16);
-            var text = Theme.Label("让歌词陪伴每一次播放\n\nQQ 音乐通过 Windows 媒体会话连接。\n网易云请通过「启动网易云接入」打开，支持当前版本的真实进度。\n\n在「歌词外观」调整字体、颜色、亮度和任务栏位置。\n歌词匹配失败时，可在「歌词管理」重新选择或导入本地 LRC。\n「常规设置」可以开启随 Windows 登录启动。\n\n设置和缓存保存在工具旁边的 data 文件夹。在线歌词查询会将歌名和歌手\n发送给对应平台；关闭在线获取后可以使用本地歌词。\n\n关闭窗口后继续在托盘运行；双击音乐图标可以返回设置。\n这是独立的第三方工具，QQ 音乐、网易云音乐名称仅用于说明适配来源。", 10, Theme.Text);
+            var text = Theme.Label("让歌词陪伴每一次播放\n\nQQ 音乐、酷狗音乐通过 Windows 媒体会话连接，波点音乐可直接播放。\n网易云请通过「启动网易云接入」打开，支持当前版本的真实进度。\n\n在「歌词外观」调整字体、颜色、亮度和任务栏位置。\n歌词匹配失败时，可在「歌词管理」重新选择或导入本地 LRC。\n「常规设置」可以开启随 Windows 登录启动。\n\n设置和缓存保存在工具旁边的 data 文件夹。在线歌词查询会将歌名和歌手\n发送给对应平台。关闭在线获取后可以使用本地歌词。\n\n关闭窗口后继续在托盘运行，双击音乐图标可以返回设置。\n这是独立的第三方工具，播放器名称仅用于说明适配来源。", 10, Theme.Text);
             text.Dock = DockStyle.Fill; text.TextAlign = ContentAlignment.TopLeft; card.Controls.Add(text); page.Controls.Add(card);
             var source = Theme.Button("查看本工具源码", false); source.Height = 40; source.Click += delegate
             {
@@ -1500,13 +1509,25 @@ namespace MusicBar
             neteaseLaunchButton.Text = pendingNetEasePath.Length > 0 ? "等待网易云退出" : controller.NetEaseRunning && controller.NeedsNetEaseIntegration ? "修复并启动接入" : "启动网易云接入";
             neteaseLaunchButton.Enabled = pendingNetEasePath.Length == 0;
             qqStatus.Text = !s.QQEnabled ? "●  插件已关闭" : snapshot.Player == MusicPlayer.QQMusic && snapshot.HasTrack
-                ? snapshot.HasTimeline ? "●  已连接播放信息" : "●  已连接歌名，未提供进度" : controller.QQRunning ? "●  已运行，等待媒体信息" : "●  等待播放器启动";
+                ? snapshot.HasTimeline ? "●  已连接播放信息" : "●  已连接，暂无进度" : controller.QQRunning ? "●  等待媒体信息" : "●  等待播放器启动";
             neteaseStatus.Text = !s.NetEaseEnabled ? "●  插件已关闭" : snapshot.Player == MusicPlayer.NetEase && snapshot.HasTrack
-                ? snapshot.HasTimeline ? "●  已连接真实播放进度" : "●  缺少播放进度，请修复接入" : controller.NetEaseRunning ? "●  已运行，请启动网易云接入" : "●  等待播放器启动";
+                ? snapshot.HasTimeline ? "●  已连接播放进度" : "●  请修复进度接入" : controller.NetEaseRunning ? "●  请启动网易云接入" : "●  等待播放器启动";
             qqStatus.ForeColor = snapshot.Player == MusicPlayer.QQMusic && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
             neteaseStatus.ForeColor = snapshot.Player == MusicPlayer.NetEase && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
-            bodianStatus.Text = !s.BodianEnabled ? "插件已关闭" : snapshot.Player == MusicPlayer.Bodian && snapshot.HasTrack ? snapshot.HasTimeline ? "●  已连接播放进度" : "已连接歌名，等待进度" : controller.BodianRunning ? "等待播放栏信息" : "等待播放器启动";
+            bodianStatus.Text = !s.BodianEnabled ? "●  插件已关闭" : snapshot.Player == MusicPlayer.Bodian && snapshot.HasTrack ? snapshot.HasTimeline ? "●  已连接播放进度" : "●  已连接，等待进度" : controller.BodianRunning ? "●  等待播放栏信息" : "●  等待播放器启动";
             bodianStatus.ForeColor = snapshot.Player == MusicPlayer.Bodian && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
+            bool kuGouActive = snapshot.Player == MusicPlayer.KuGou && snapshot.HasTrack;
+            kuGouStatus.Text = !s.KuGouEnabled ? "●  插件已关闭" : kuGouActive
+                ? snapshot.HasKuGouBar && snapshot.DurationSeconds > 0 ? "●  播放栏同步" + (snapshot.KuGouPreviewSeconds > 0 ? " · 试听" : "")
+                : snapshot.EstimatedPosition ? "●  已连接，估算进度" : snapshot.HasTimeline ? "●  已连接播放进度" : "●  已连接，等待进度"
+                : controller.KuGouRunning ? "●  等待媒体信息" : "●  等待播放器启动";
+            kuGouStatus.ForeColor = kuGouActive && snapshot.HasTimeline ? Theme.Accent : Theme.Muted;
+            if (kuGouActive && !controller.ManualMode && pendingNetEasePath.Length == 0 && neteaseRecoveryStatus.Length == 0 &&
+                (!snapshot.HasTimeline || snapshot.EstimatedPosition))
+                connectionHint.Text = controller.Message + Environment.NewLine + (snapshot.HasKuGouBar && snapshot.DurationSeconds > 0
+                    ? snapshot.KuGouPreviewSeconds > 0 ? "酷狗正在试听，跳转限于可播放片段。收藏需要登录酷狗。" : "正在跟随酷狗播放栏同步。取消喜欢时如需验证，请在酷狗中完成。"
+                    : snapshot.EstimatedPosition
+                    ? "酷狗按本地记录估算进度，拖动后可能要等下一次校准。" : "正在等待酷狗更新进度，也可在「歌词管理」手动同步。");
             previewButton.Text = s.PreviewEnabled ? "结束任务栏预览" : "预览任务栏效果";
             dragButton.Text = s.ClickThrough ? "解锁并拖动歌词" : "锁定歌词位置";
             string translationLrc = controller.Document == null ? "" : controller.Document.Translation ?? "";
@@ -1542,8 +1563,11 @@ namespace MusicBar
             manualButton.Enabled = controller.Document != null && controller.Document.HasTimedLyrics;
             manualButton.Text = controller.ManualPlaying ? "暂停手动同步" : "开始手动同步";
             usePlayerButton.Enabled = snapshot.HasTimeline;
-            manualStatus.Text = controller.ManualMode ? "正在使用手动时间轴。切歌后会恢复自动接入，需随音乐手动校准。" : snapshot.HasTimeline ? "当前已读取播放器进度，一般无需手动同步。" : "播放器未提供时间轴时，导入或选择歌词后按歌曲位置开始计时。";
-            positionLabel.Text = (controller.ManualMode ? "手动 " : "") + Clock(position);
+            manualStatus.Text = controller.ManualMode ? "正在使用手动时间轴。切歌后会恢复自动接入，需随音乐手动校准。" :
+                snapshot.HasKuGouBar && snapshot.DurationSeconds > 0 ? "按酷狗播放栏百分比同步，时间为近似值。可直接在卡片中拖动进度。" :
+                snapshot.EstimatedPosition ? "暂时读不到酷狗播放栏，使用本地记录估算进度。" :
+                snapshot.HasTimeline ? "当前已读取播放器进度，一般无需手动同步。" : "播放器未提供时间轴时，导入或选择歌词后按歌曲位置开始计时。";
+            positionLabel.Text = (controller.ManualMode ? "手动 " : snapshot.EstimatedPosition ? "≈" : "") + Clock(position);
             footerStatus.Text = !string.IsNullOrEmpty(controller.Store.LastError) ? controller.Store.LastError : "设置自动保存  ·  " + (s.OverlayEnabled ? overlay.LayoutStatus : "任务栏歌词已关闭") + (s.PreviewEnabled ? "  ·  预览包含示例歌词" : "");
         }
         private static string Clock(double seconds)
@@ -1638,12 +1662,12 @@ namespace MusicBar
                 catch (Exception ex) { ShowError("网易云接入修复失败", ex.Message); }
                 return;
             }
-            string exe = player == MusicPlayer.QQMusic ? "QQMusic.exe" : player == MusicPlayer.NetEase ? "cloudmusic.exe" : "bodian_pc.exe";
-            string folder = player == MusicPlayer.QQMusic ? "Tencent\\QQMusic" : player == MusicPlayer.NetEase ? "NetEase\\CloudMusic" : "bodian";
+            string exe = player == MusicPlayer.QQMusic ? "QQMusic.exe" : player == MusicPlayer.NetEase ? "cloudmusic.exe" : player == MusicPlayer.KuGou ? "KuGou.exe" : "bodian_pc.exe";
+            string folder = player == MusicPlayer.QQMusic ? "Tencent\\QQMusic" : player == MusicPlayer.NetEase ? "NetEase\\CloudMusic" : player == MusicPlayer.KuGou ? "KGMusic" : "bodian";
             var candidates = new List<string>();
-            if (player == MusicPlayer.Bodian)
+            if (player == MusicPlayer.Bodian || player == MusicPlayer.KuGou)
             {
-                const string uninstall = @"\Microsoft\Windows\CurrentVersion\Uninstall\BoDian";
+                string uninstall = @"\Microsoft\Windows\CurrentVersion\Uninstall\" + (player == MusicPlayer.KuGou ? "酷狗音乐" : "BoDian");
                 foreach (string root in new[] { @"HKEY_CURRENT_USER\Software", @"HKEY_LOCAL_MACHINE\Software", @"HKEY_LOCAL_MACHINE\Software\WOW6432Node" })
                 {
                     string icon = Microsoft.Win32.Registry.GetValue(root + uninstall, "DisplayIcon", null) as string;
@@ -1663,7 +1687,8 @@ namespace MusicBar
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), folder, exe));
             foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
             {
-                try { candidates.Insert(0, process.MainModule.FileName); } catch { }
+                // KuGou also starts helper processes named KuGou.exe inside a version directory.
+                try { if (player != MusicPlayer.KuGou || process.MainWindowHandle != IntPtr.Zero) candidates.Insert(0, process.MainModule.FileName); } catch { }
                 finally { process.Dispose(); }
             }
             foreach (string candidate in candidates)
@@ -1679,6 +1704,8 @@ namespace MusicBar
         }
         private void StartPlayer(string path, MusicPlayer player)
         {
+            if (player == MusicPlayer.KuGou && !Path.GetFileName(path).Equals("KuGou.exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请选择酷狗音乐安装目录中的 KuGou.exe。");
             if (player == MusicPlayer.NetEase && !Path.GetFileName(path).Equals("cloudmusic.exe", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("请选择网易云安装目录中的 cloudmusic.exe。");
             var start = new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) };

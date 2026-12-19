@@ -57,6 +57,26 @@ try {
     for ($i=0; $i -lt $expected.Count; $i++) {
         $nav[$i].PerformClick(); [Windows.Forms.Application]::DoEvents()
         if ($nav[$i].Text -ne $expected[$i] -or -not $pages[$i].Visible -or -not $nav[$i].Selected) { throw "Incorrect navigation: $i" }
+        if ($i -eq 0) {
+            $kuGou = $type.GetField('kuGouSwitch',$flags).GetValue($form)
+            $status = $type.GetField('kuGouStatus',$flags).GetValue($form)
+            $priority = $type.GetField('preferred',$flags).GetValue($form)
+            $row = $kuGou.Parent.Parent
+            if (!$kuGou.Visible -or !$kuGou.Checked -or $row.ColumnCount -ne 4 -or $row.GetColumn($kuGou.Parent) -ne 3 -or
+                $kuGou.AccessibleName -ne '启用酷狗音乐' -or $kuGou.Right -gt $kuGou.Parent.ClientSize.Width) {
+                throw 'KuGou control is missing or clipped on the overview.'
+            }
+            if ($priority.Items.Count -ne 5 -or $priority.Items[4] -ne '优先酷狗音乐') { throw 'Incorrect KuGou priority entry.' }
+            $priority.SelectedIndex = 4
+            $kuGou.Checked = $false
+            if ($store.Load().PreferredPlayer -ne [MusicBar.MusicPlayer]::KuGou -or $store.Load().KuGouEnabled -or
+                !$status.Text.Contains('插件已关闭')) { throw 'KuGou priority or toggle was not applied.' }
+            $kuGou.Checked = $true
+            $priority.SelectedIndex = 0
+            if (!$store.Load().KuGouEnabled -or $store.Load().PreferredPlayer -ne [MusicBar.MusicPlayer]::None) {
+                throw 'KuGou re-enable or automatic selection was not saved.'
+            }
+        }
         if ($i -eq 2) {
             $colors = $type.GetField('paletteButtons',$flags).GetValue($form)
             if ($colors.Count -ne 32 -or $colors[8].Visible) { throw 'Compact palette layout failed.' }
@@ -112,7 +132,9 @@ try {
     if (-not $releaseNotes -or -not $releaseNotes.Visible -or -not $releaseNotes.ReadOnly -or
         $releaseNotes.ScrollBars -ne 'Vertical' -or $releaseNotes.Text.Contains('###') -or
         $releaseNotes.Text.Contains('**') -or $releaseNotes.Text.IndexOf('新增功能') -lt 0 -or
-        $releaseNotes.Text.IndexOf('Bug 修复') -le $releaseNotes.Text.IndexOf('新增功能') -or
+        $releaseNotes.Text.IndexOf('安装方式') -le $releaseNotes.Text.IndexOf('新增功能') -or
+        ($releaseNotes.Text.Contains('Bug 修复') -and $releaseNotes.Text.IndexOf('Bug 修复') -le $releaseNotes.Text.IndexOf('新增功能')) -or
+        ($kernelVersion -eq '1.0.35.10' -and (!$releaseNotes.Text.Contains('接入酷狗音乐') -or $releaseNotes.Text.Contains('本地测试') -or $releaseNotes.Text.Contains('Bug 修复'))) -or
         -not $releaseNotes.Text.TrimEnd().EndsWith('SmartScreen 仍可能提示。')) { throw 'Complete, ordered release notes were not displayed.' }
     $nav[0].PerformClick()
     $marker = Join-Path $store.DataDirectory 'installed-update.txt'
@@ -783,6 +805,36 @@ try {
         }
         Wait-PopupMotion $true $false
         if (!$popup.Visible -or $openness.GetValue($popup) -ne 1 -or !$interactive.GetValue($popup,$null)) { throw 'Popup did not finish opening.' }
+        $beforeHeartCheck = $controller.Snapshot
+        $testSong = New-Object MusicBar.MusicSnapshot
+        $testSong.Player = 'KuGou'; $testSong.Title = 'Fresh'; $testSong.Artist = 'Fixture'; $testSong.IsPlaying = $true
+        $heartProperty = $testSong.GetType().GetProperty('KuGouFavorite',$flags)
+        $controller.Snapshot = $testSong
+        function Assert-KuGouHeart([string]$value,[string]$expected) {
+            $heartProperty.SetValue($testSong,[Enum]::Parse($heartProperty.PropertyType,$value),$null)
+            $testSong.TimestampUtc = [DateTime]::UtcNow
+            $cardType.GetField('nextFrame',$flags).SetValue($popup,[long]0)
+            $updateCard.Invoke($popup,@($null,[EventArgs]::Empty))
+            if ($favorite.GetValue($popup).ToString() -ne $expected) { throw "Unexpected KuGou heart for $value, wanted $expected." }
+            $heartBox = $popupLayout.GetType().GetField('Favorite',$flags).GetValue($popupLayout)
+            $x = $heartBox.Left + [int]($heartBox.Width / 2)
+            $y = $heartBox.Top + [int]($heartBox.Height / 2)
+            $down = [Windows.Forms.MouseEventArgs]::new([Windows.Forms.MouseButtons]::Left,1,$x,$y,0)
+            $cardType.GetMethod('OnMouseDown',$flags).Invoke($popup,@($down))
+            $hit = $pressed.GetValue($popup).ToString() -eq 'Favorite'
+            # Release away from the heart. This fixture must never change a user's library.
+            $up = [Windows.Forms.MouseEventArgs]::new([Windows.Forms.MouseButtons]::Left,1,1,1,0)
+            $cardType.GetMethod('OnMouseUp',$flags).Invoke($popup,@($up))
+            if ($hit -ne ($expected -ne 'Unavailable')) { throw "Popup heart hit test failed for $expected." }
+        }
+        Assert-KuGouHeart 'NotFavorited' 'NotFavorited'
+        Assert-KuGouHeart 'Favorited' 'Favorited'
+        Assert-KuGouHeart 'Unavailable' 'Favorited'
+        $testSong.Title = 'Next'
+        Assert-KuGouHeart 'Unavailable' 'Unavailable'
+        Assert-KuGouHeart 'NotFavorited' 'NotFavorited'
+        $controller.Snapshot = $beforeHeartCheck
+        'KuGou heart checks passed: popup click target, slider unavailable, add, brief dropout, track reset and immediate refresh.'
         $togglePopup.Invoke($popup, @($anchor, $null))
         Wait-PopupMotion $false $true
         $before = $openness.GetValue($popup)
