@@ -7,10 +7,10 @@
     "name": "MusicBar-Setup-1.0.35.exe",
     "sha256": "d02ae35ae1c76a4cde12188bbade9c05bc047f82b1816b8f21da00231f7c44a1",
     "urls": [
-      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Setup-1.0.35.exe",
-      "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/MusicBar-Setup-1.0.35.exe",
+      "https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Setup-1.0.35-build-11.exe",
       "https://raw.githubusercontent.com/xudd2025-collab/MusicBar/updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe",
-      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe"
+      "https://cdn.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe",
+      "https://fastly.jsdelivr.net/gh/xudd2025-collab/MusicBar@updates/releases/v1.0.35/build-11/MusicBar-Setup-1.0.35.exe"
     ]
   }
 }
