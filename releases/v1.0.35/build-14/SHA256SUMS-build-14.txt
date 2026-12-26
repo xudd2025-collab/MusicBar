@@ -1,0 +1,3 @@
+4e4ffa138518b8b7fb815d2c0d10fa9ccf132f6121953d6a9c6d4ecdf63a9bd9  MusicBar-Install-1.0.35-build-14.exe
+e45dcdb38093ed58ce4e993627ca5620d52f78a10a0bfd6b9afc4e568b8adc30  MusicBar-Portable-1.0.35-build-14.zip
+4e4ffa138518b8b7fb815d2c0d10fa9ccf132f6121953d6a9c6d4ecdf63a9bd9  MusicBar-Setup-1.0.35-build-14.exe
