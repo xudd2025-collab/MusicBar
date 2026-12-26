@@ -15,7 +15,7 @@ namespace MusicBar
     internal sealed class KuGouProgress : IDisposable
     {
         private const double MaxAge = 38;
-        private readonly string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KuGou8", "KuGou.ini");
+        internal static readonly string ConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KuGou8", "KuGou.ini");
         private readonly object gate = new object();
         private Session session;
         private bool disposed;
@@ -148,11 +148,16 @@ namespace MusicBar
 
             internal bool Matches(MusicSnapshot track)
             {
+                return MatchesLabel(track, Name);
+            }
+
+            internal static bool MatchesLabel(MusicSnapshot track, string label)
+            {
                 if (string.IsNullOrWhiteSpace(track.Artist) || !track.HasTrack) return false;
                 // Keep title punctuation (including " - ") intact. Only performer
                 // separators on the left of the title may be interchangeable.
                 string title = " - " + BodianReader.MetadataKey(track.Title);
-                string full = BodianReader.MetadataKey(Name);
+                string full = BodianReader.MetadataKey(label);
                 return full.EndsWith(title, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(BodianReader.ArtistKey(full.Substring(0, full.Length - title.Length)),
                         BodianReader.ArtistKey(track.Artist), StringComparison.OrdinalIgnoreCase);
@@ -187,6 +192,7 @@ namespace MusicBar
 
         private Checkpoint ReadCheckpoint()
         {
+            string path = ConfigPath;
             try
             {
                 var file = new FileInfo(path);
@@ -273,6 +279,7 @@ namespace MusicBar
                     if (readDuration) nextDurationRead = track.TimestampUtc.AddMilliseconds(duration > 0 ? 30000 :
                         track.TimestampUtc < quickReadUntil ? 650 : 3000);
                     track.KuGouFraction = bar.Fraction;
+                    track.KuGouElapsedSeconds = bar.Elapsed;
                     track.KuGouPreviewSeconds = bar.Preview;
                     track.KuGouFavorite = bar.Favorite;
                 }
@@ -284,6 +291,7 @@ namespace MusicBar
         internal void Apply(MusicSnapshot track, Checkpoint sample, DateTime restart)
         {
             DateTime now = track.TimestampUtc;
+            track.KuGouLyricOffset = 0;
             bool continuous = previous != null && previous.TimestampUtc <= now && (now - previous.TimestampUtc).TotalSeconds < 4;
             bool expanded = previous != null && track.KuGouLeadArtist.Length > 0 && previous.Artist == track.KuGouLeadArtist &&
                 track.Title == previous.Title && track.Album == previous.Album;
@@ -308,6 +316,7 @@ namespace MusicBar
             {
                 if (!previous.IsPlaying) validUntil = validUntil.Add(now - previous.TimestampUtc);
                 if (now <= validUntil) seconds = previous.PositionAt(now);
+                if (!track.HasKuGouBar) track.KuGouPreviewSeconds = previous.KuGouPreviewSeconds;
             }
             if (sample != null && sample.WrittenUtc > applied && sample.WrittenUtc >= started &&
                 sample.WrittenUtc <= now && (now - sample.WrittenUtc).TotalSeconds <= MaxAge && sample.Matches(track))
@@ -333,7 +342,8 @@ namespace MusicBar
                 double bucket = track.DurationSeconds / 100;
                 double lower = track.KuGouFraction * track.DurationSeconds;
                 double upper = Math.Min(track.DurationSeconds, lower + bucket);
-                if (carry && previous.HasKuGouBar && previous.DurationSeconds == track.DurationSeconds)
+                bool sameClock = carry && previous.DurationSeconds == track.DurationSeconds;
+                if (sameClock && previous.HasKuGouBar)
                 {
                     if (previous.KuGouFraction == track.KuGouFraction)
                         seconds = Math.Min(upper, Math.Max(lower, previous.PositionAt(now)));
@@ -341,7 +351,31 @@ namespace MusicBar
                         seconds = lower + (track.IsPlaying ? Math.Min(bucket, (now - previous.TimestampUtc).TotalSeconds * track.PlaybackRate / 2) : 0);
                     else seconds = lower;
                 }
+                else if (sameClock)
+                {
+                    // The bar can disappear briefly while switching player views.
+                    // Keep the running clock if it still fits the reported percent.
+                    double predicted = previous.PositionAt(now);
+                    seconds = predicted >= lower && predicted <= upper ? predicted : lower;
+                }
                 else seconds = lower;
+                // A percentage can span several seconds. The player's mm:ss
+                // narrows that interval, including on initial attach or a seek.
+                // Discard stale seconds when the two readings do not overlap.
+                int elapsed = track.KuGouElapsedSeconds;
+                if (elapsed >= 0 && elapsed < upper && elapsed + 1 > lower)
+                {
+                    double tick = elapsed;
+                    if (sameClock && track.IsPlaying && previous.IsPlaying &&
+                        previous.KuGouElapsedSeconds >= 0 && previous.KuGouElapsedSeconds + 1 == elapsed)
+                        tick += Math.Min(.25, (now - previous.TimestampUtc).TotalSeconds * track.PlaybackRate / 2);
+                    seconds = Math.Min(upper, Math.Min(elapsed + 1, Math.Max(tick, seconds)));
+                    // When attaching mid-song the first sample could be anywhere
+                    // in this second. Start the lyric between the two known bounds
+                    // so the next integer tick need not jump a whole word.
+                    if (!carry && !begin && track.IsPlaying && elapsed > 0)
+                        track.KuGouLyricOffset = (Math.Min(upper, elapsed + 1) - seconds) / 2;
+                }
                 seconds = Math.Min(track.DurationSeconds, seconds);
                 if (track.KuGouPreviewSeconds > 0)
                     seconds = Math.Min(seconds, track.KuGouPreviewSeconds);
@@ -359,6 +393,17 @@ namespace MusicBar
                         end = Math.Min(end, track.KuGouPreviewSeconds);
                     track.MaximumInterpolationSeconds = Math.Min(track.MaximumInterpolationSeconds,
                         Math.Max(0, end - seconds) / Math.Max(.01, track.PlaybackRate));
+                }
+                // Carry visual continuity through a missed bar read, without
+                // feeding a lyric-only adjustment back into the transport.
+                if (carry && previous.IsPlaying && track.IsPlaying &&
+                    previous.DurationSeconds == track.DurationSeconds &&
+                    (previous.KuGouSongHash.Length == 0 || previous.KuGouSongHash == track.KuGouSongHash) &&
+                    (!track.HasKuGouBar || !previous.HasKuGouBar || track.KuGouFraction >= previous.KuGouFraction &&
+                        track.KuGouFraction - previous.KuGouFraction <= .010001))
+                {
+                    double offset = previous.LyricPositionAt(now) - seconds;
+                    if (Math.Abs(offset) <= .500001) track.KuGouLyricOffset = offset;
                 }
             }
             previous = track.Copy();

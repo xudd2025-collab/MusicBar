@@ -24,6 +24,7 @@ namespace MusicBar
         private readonly NetEaseBridgeReader _netease = new NetEaseBridgeReader();
         private readonly BodianReader _bodian = new BodianReader();
         private readonly KuGouProgress _kuGou = new KuGouProgress();
+        private readonly KuGouLyricsReader _kuGouLyrics = new KuGouLyricsReader(KuGouProgress.ConfigPath);
         private MusicSnapshot _lastNetEase;
         private DateTime _lastNetEaseUtc;
 
@@ -93,6 +94,9 @@ namespace MusicBar
             Task<MusicSnapshot> transport = enabled.Contains(MusicPlayer.Bodian) ? _bodian.ReadAsync() : Task.FromResult<MusicSnapshot>(null);
             MusicSnapshot session = await ReadWindowsAsync(enabled, preferredPlayer).ConfigureAwait(false);
             if (session.Player != MusicPlayer.KuGou || !session.HasTrack || !session.EstimatedPosition && session.HasTimeline) _kuGou.Reset();
+            if (session.Player == MusicPlayer.KuGou && session.HasTrack)
+                session.KuGouLyrics = _kuGouLyrics.Read(session, DateTime.UtcNow);
+            else _kuGouLyrics.Reset();
             MusicSnapshot bar = await transport.ConfigureAwait(false);
             if (bar == null || !bar.HasTrack) return session;
             if (!session.HasTrack) return bar;

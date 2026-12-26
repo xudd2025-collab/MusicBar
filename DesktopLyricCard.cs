@@ -343,7 +343,7 @@ namespace MusicBar
                 elapsed - transportReleasedAt < TransportReleaseMilliseconds;
             bool followingLine = !taskbarPopup && Visible && (controller.ManualMode ? controller.ManualPlaying : controller.Snapshot.IsPlaying) &&
                 (Settings.LongLineScroll || Settings.KaraokeEnabled) && !controller.IsSongInfo;
-            nextFrame = elapsed + (interactive || followingLine ? 32 : 75);
+            nextFrame = elapsed + (followingLine ? 15 : interactive ? 32 : 75);
             bool trackChanged = key != trackKey;
             if (trackChanged) ResetTrack(key);
             // KuGou already reports the button on each playback poll. Use it

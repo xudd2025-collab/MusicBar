@@ -10,6 +10,8 @@ MusicBar 把正在播放的歌词同步显示在 Windows 任务栏，也可以�
 
 **内核版本 1.0.35.13** 优化主窗口缩放。拖动边框时，文字和图标保持原有比例，松手后按新尺寸重新排版。
 
+**内核版本 1.0.35.14** 优先读取酷狗本地逐字歌词和中文译文，修复部分歌曲整首缺少翻译的问题。任务栏和桌面歌词在播放进度跨过整数百分比时，高亮更连贯。
+
 桌面玻璃歌词卡片和任务栏封面弹窗可独立使用，支持调整原文和译文的外观，也可在卡片上收藏当前歌曲。
 
 免费开源 · Windows 10（1809 及以上）/ Windows 11 · 需要 .NET Framework 4.8
@@ -39,8 +41,8 @@ MusicBar 把正在播放的歌词同步显示在 Windows 任务栏，也可以�
 
 | 文件 | 适合谁 |
 | --- | --- |
-| `MusicBar-Install-1.0.35-build-13.exe` | **推荐**。双击后按 Windows 提示确认导入证书，安装向导会自动打开。已信任该证书的用户会直接进入安装向导。 |
-| `MusicBar-Portable-1.0.35-build-13.zip` | 完整解压到可写目录，再运行 `MusicBar.exe`。 |
+| [`MusicBar-Install-1.0.35-build-14.exe`](https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Install-1.0.35-build-14.exe) | **推荐**。双击后按 Windows 提示确认导入证书，安装向导会自动打开。已信任该证书的用户会直接进入安装向导。 |
+| [`MusicBar-Portable-1.0.35-build-14.zip`](https://github.com/xudd2025-collab/MusicBar/releases/download/v1.0.35/MusicBar-Portable-1.0.35-build-14.zip) | 完整解压到可写目录，再运行 `MusicBar.exe`。 |
 | `MusicBar-Local.cer` | 公开签名证书，供手动安装或核对签名。 |
 | `Source code` | 开发者使用的源码，不是安装包。 |
 

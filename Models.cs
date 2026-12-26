@@ -21,6 +21,8 @@ namespace MusicBar
         internal string DesktopArtworkUrl = "";
         internal bool NetEaseCanSeek { get; set; }
         internal LyricDocument BodianLyrics { get; set; }
+        internal LyricDocument KuGouLyrics { get; set; }
+        internal LyricDocument PlayerLyrics { get { return Player == MusicPlayer.KuGou ? KuGouLyrics : BodianLyrics; } }
         public double PositionSeconds;
         public double DurationSeconds;
         public bool IsPlaying;
@@ -29,6 +31,8 @@ namespace MusicBar
         internal string KuGouSongHash = "";
         internal string KuGouLeadArtist = "";
         internal double KuGouFraction = -1;
+        internal int KuGouElapsedSeconds = -1;
+        internal double KuGouLyricOffset = 0;
         internal int KuGouPreviewSeconds { get; set; }
         internal DesktopFavoriteState KuGouFavorite { get; set; }
         internal bool HasKuGouBar { get { return Player == MusicPlayer.KuGou && KuGouFraction >= 0 && KuGouFraction <= 1; } }
@@ -60,6 +64,24 @@ namespace MusicBar
         public double CurrentPosition
         {
             get { return PositionAt(DateTime.UtcNow); }
+        }
+        // The transport must respect the last reported percentage. The lyric
+        // cursor may cross that boundary while waiting for the next poll. Ease
+        // out small measurement errors without moving a paused or sought frame.
+        internal double LyricPositionAt(DateTime now)
+        {
+            if (Player != MusicPlayer.KuGou || !EstimatedPosition || !IsPlaying || !HasTimeline ||
+                !InterpolateTimeline || DurationSeconds <= 0) return PositionAt(now);
+            double elapsed = Math.Max(0, (now - TimestampUtc).TotalSeconds);
+            double adjustment = KuGouLyricOffset * Math.Max(0, 1 - elapsed / 3);
+            double limit = KuGouPreviewSeconds > 0 ? Math.Min(DurationSeconds, KuGouPreviewSeconds) : DurationSeconds;
+            if (!HasKuGouBar)
+                return Math.Max(0, Math.Min(limit, PositionAt(now) + adjustment));
+            limit = Math.Min(limit, (KuGouFraction + .01) * DurationSeconds + .5);
+            if (KuGouElapsedSeconds >= 0 && KuGouElapsedSeconds + 1 > KuGouFraction * DurationSeconds &&
+                KuGouElapsedSeconds < (KuGouFraction + .01) * DurationSeconds)
+                limit = Math.Min(limit, KuGouElapsedSeconds + 1.5);
+            return Math.Max(0, Math.Min(limit, PositionSeconds + elapsed * PlaybackRate + adjustment));
         }
         internal double PositionAt(DateTime now)
         {
@@ -107,6 +129,9 @@ namespace MusicBar
         internal int PendingMatchGeneration { get; set; }
         internal volatile LyricDocument CompletedDocument = null;
         internal System.Threading.Tasks.Task TranslationCompletion { get; set; }
+        // The media reader reuses the parsed KRC until the file changes. Keep
+        // each request's completion and cancellation state off that snapshot.
+        internal LyricDocument CopyForLookup() { return (LyricDocument)MemberwiseClone(); }
         public bool HasTimedLyrics { get { return Lines.Count > 0; } }
         public bool HasTranslation
         {

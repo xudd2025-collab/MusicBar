@@ -94,6 +94,13 @@ namespace MusicBar
             {
                 if (disposed) return;
                 UpdateLine();
+                // Animate locally between media polls. Keep the slower idle
+                // timer for pauses, song information and static lyrics.
+                bool moving = (ManualMode ? ManualPlaying : Snapshot.IsPlaying) &&
+                    CurrentLineIndex >= 0 && Current.Length != 0 && !IsSongInfo &&
+                    (Settings.OverlayEnabled || Settings.DesktopCardEnabled) &&
+                    (Settings.KaraokeEnabled || Settings.LongLineScroll || Settings.MaxCharactersPerLine > 0);
+                ticker.Interval = moving ? 15 : 40;
                 if (PlaybackFrame != null) PlaybackFrame(this, EventArgs.Empty);
                 if (!polling && DateTime.UtcNow >= nextPoll)
                 {
@@ -148,7 +155,7 @@ namespace MusicBar
             if (disposed) return;
             if (latest != null && latest.Player != MusicPlayer.None && !Settings.PlayerEnabled(latest.Player))
                 latest = new MusicSnapshot { Status = "当前播放器插件已关闭，等待已启用的播放器。" };
-            LyricDocument previousBodianLyrics = Snapshot.BodianLyrics;
+            LyricDocument previousPlayerLyrics = Snapshot.PlayerLyrics;
             if (latest != null && latest.HasTrack && !latest.IsPlaying && Snapshot.IsPlaying &&
                 Snapshot.HasTrack && latest.PlaybackKey == Snapshot.PlaybackKey)
             {
@@ -182,6 +189,12 @@ namespace MusicBar
                     nextLyricRetryUtc = DateTime.MaxValue;
                     BeginLoad();
                 }
+                else if ((Document == null || automaticDocument) && !ManualMode &&
+                    Snapshot.PlayerLyrics != null && Snapshot.PlayerLyrics != previousPlayerLyrics)
+                {
+                    if (gotRecording) kuGouRecording = Snapshot.KuGouSongHash;
+                    BeginLoad();
+                }
                 else if (gotRecording)
                 {
                     kuGouRecording = Snapshot.KuGouSongHash;
@@ -189,11 +202,6 @@ namespace MusicBar
                     // a successful online lookup. Do not repeat the latter.
                     if (!ManualMode && !Searching && NeedsAutomaticLyrics) BeginLoad();
                     else if (automaticDocument) Repository.BindKuGouCheckpoint(Snapshot, Document);
-                }
-                else if ((Document == null || automaticDocument) && !ManualMode &&
-                    Snapshot.BodianLyrics != null && Snapshot.BodianLyrics != previousBodianLyrics)
-                {
-                    BeginLoad();
                 }
                 else if ((Document == null || automaticDocument) && !ManualMode && Snapshot.IsPlaying && LookupInformationImproved(utcNow))
                 {
@@ -308,9 +316,9 @@ namespace MusicBar
                 UpdateLine(); Notify(); return;
             }
             int requestedRevision = revision;
-            if (requestedTrack.BodianLyrics != null)
+            if (requestedTrack.PlayerLyrics != null)
             {
-                Document = requestedTrack.BodianLyrics; automaticDocument = true;
+                Document = requestedTrack.PlayerLyrics; automaticDocument = true;
                 documentPlaybackKey = requestedTrack.PlaybackKey;
                 UpdateLine();
             }
@@ -505,7 +513,7 @@ namespace MusicBar
             {
                 if (Snapshot.HasTimeline || ManualMode)
                 {
-                    double position = (ManualMode ? ManualPosition : Snapshot.CurrentPosition) + Settings.OffsetSeconds;
+                    double position = (ManualMode ? ManualPosition : Snapshot.LyricPositionAt(DateTime.UtcNow)) + Settings.OffsetSeconds;
                     int index = Document.FindLine(position);
                     lineIndex = index;
                     if (index >= 0) current = Document.Lines[index].Text;

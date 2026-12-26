@@ -49,6 +49,7 @@ $sourcePaths += Join-Path $projectDirectory 'DesktopLyricMedia.cs'
 $sourcePaths += Join-Path $projectDirectory 'DesktopSongFavorite.cs'
 $sourcePaths += Join-Path $projectDirectory 'QQDesktopSeek.cs'
 $sourcePaths += Join-Path $projectDirectory 'KuGouProgress.cs'
+$sourcePaths += Join-Path $projectDirectory 'KuGouLyricsReader.cs'
 $sourcePaths += Join-Path $projectDirectory 'KuGouTransport.cs'
 $arguments += $sourcePaths
 & $compilerPath @arguments
@@ -70,6 +71,7 @@ if ($Check) {
     New-Item -ItemType Directory -Path $checkOutputPath -Force | Out-Null
     $lyricCheckSources = @('Models.cs','SettingsStore.cs','DiagnosticsLog.cs','LrcParser.cs','LyricRepository.cs','QQWordLyricDecoder.cs','LyricController.cs','MusicSessionReader.cs','BodianReader.cs','BodianLyricsReader.cs','NetEaseBridgeReader.cs')
     $lyricCheckSources += 'KuGouProgress.cs'
+    $lyricCheckSources += 'KuGouLyricsReader.cs'
     $lyricCheckSources += 'KuGouTransport.cs'
     $checkArguments = @('/nologo','/target:exe','/platform:anycpu','/utf8output',('/out:' + (Join-Path $checkOutputPath 'MusicBar.Checks.exe')),('/main:MusicBar.Checks'))
     foreach ($reference in $references) { $checkArguments += '/r:' + $reference }

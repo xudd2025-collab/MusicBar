@@ -67,7 +67,7 @@ namespace MusicBar
         private static readonly Regex TranslationPlaceholder = new Regex(
             @"\A[\s/／]+\z", RegexOptions.CultureInvariant);
         private static readonly Regex CreditLine = new Regex(
-            @"\A(?:作词|作曲|编曲|制作人|词|曲|演唱|歌手|混音|母带|录音|和声|吉他|钢琴|贝斯|鼓|监制|出品|发行|lyrics|composer|arranger|producer|written\s+by)\s*[:：]",
+            @"\A(?:作词|作曲|编曲|制作人|词|曲|演唱|歌手|混音|母带|录音|和声|吉他|钢琴|贝斯|鼓|监制|出品|发行|lyrics|composer|arranger|producer|(?:written|composed|produced|arranged)\s+by)\s*[:：]",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         private static readonly Regex WritingSystems = new Regex(
             @"(?<Latin>[A-Za-z\u00c0-\u024f\u1e00-\u1eff])|(?<Han>[\u3400-\u9fff\uf900-\ufaff])|" +
@@ -85,7 +85,8 @@ namespace MusicBar
             if (value.Length == 0 || CreditLine.IsMatch(value)) return true;
             value = value.Trim('[', ']', '(', ')', '（', '）', '【', '】', ' ', '·', '-', '—').Trim().ToLowerInvariant();
             if (Regex.IsMatch(value, @"\A(?:(?:此|本)(?:歌曲|曲)(?:为|是)(?:没有填词的)?)?纯音乐\s*[,，。:：!！]?\s*请欣赏\s*[。.!！]?\z", RegexOptions.CultureInvariant)) return true;
-            return value == "间奏" || value == "前奏" || value == "尾奏" || value == "伴奏" || value == "纯音乐" ||
+            return value == "暂无歌词" || value == "暂未收录歌词" || value == "暂无滚动歌词" || value == "平台暂未提供歌词" ||
+                value == "间奏" || value == "前奏" || value == "尾奏" || value == "伴奏" || value == "纯音乐" ||
                 value == "instrumental" || value == "interlude" || value == "intro" || value == "outro" ||
                 value == "music break" || value == "♪" || value == "♫" || value == "♬";
         }

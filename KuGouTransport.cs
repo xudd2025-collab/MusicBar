@@ -23,6 +23,7 @@ namespace MusicBar
         private bool opensRatingMenu;
         private bool minimized;
         internal double Fraction = -1;
+        internal int Elapsed = -1;
         internal int Duration, Preview;
         internal string ConfirmedArtist;
         internal DesktopFavoriteState Favorite;
@@ -319,12 +320,13 @@ namespace MusicBar
             }
             if (!previous || !next) return false;
             if (recoverCredits && !identity) return false;
+            if (clocks == 1 && !rail.IsEmpty && ClockMatchesSlider(elapsed, Duration, Fraction))
+                Elapsed = elapsed;
             if (linkSeen) return identity && (heart != null || !rail.IsEmpty);
             // The expanded player omits the title link entirely. Recheck the full
             // rotating caption after reading its clock. Never override a wrong link
             // or accept the abbreviated Live caption without a versioned link.
-            return clocks == 1 && !rail.IsEmpty && ClockMatchesSlider(elapsed, Duration, Fraction) &&
-                Matches(window, song, true);
+            return Elapsed >= 0 && Matches(window, song, true);
         }
 
         // The collapsed queue is a separate accessibility layer. Do not scan
